@@ -163,7 +163,7 @@ config = ROS2RobotInterfaceConfig(
 
 **到达检查**
 - `check_arrive(part, ...)` / `wait_until_arrive(...)` - 按 part 检查/等待（臂为笛卡尔位姿；头身为缓存关节目标）
-- `wait_until_joint_arrive(...)` - 按显式关节角目标等待（支持部分索引 / 角距离，适合 MoveJ）
+- `wait_until_joint_arrive(...)` - 按显式关节角目标等待（left / right / body / head，支持部分索引 / 角距离，适合 MoveJ）
 
 #### 属性
 

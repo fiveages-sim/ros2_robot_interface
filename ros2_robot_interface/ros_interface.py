@@ -4401,7 +4401,6 @@ class ROS2RobotInterface:
 
         self.body_joint_trajectory_pub.publish(trajectory_msg)
 
-        # 缓存末路点供 check_arrive(part='body') 使用
         self.body_target_positions = waypoints[-1].copy()
 
         logger.info(f"Published body joint trajectory with {len(waypoints)} waypoints for {len(joint_names)} joints")
@@ -4482,7 +4481,6 @@ class ROS2RobotInterface:
 
         self.head_joint_trajectory_pub.publish(trajectory_msg)
 
-        # 缓存末路点供 check_arrive(part='head') 使用
         self.head_target_positions = waypoints[-1].copy()
 
         logger.info(f"Published head joint trajectory with {len(waypoints)} waypoints for {len(joint_names)} joints")
@@ -4516,18 +4514,7 @@ class ROS2RobotInterface:
         arm_pose_threshold: Optional[float] = None,
         arm_orient_threshold: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Check if head, body joints, body pose, arm poses, or grippers have arrived at target positions/poses.
-        
-        Args:
-            part: 要检查的部分，可选值：None（所有部分）、'head'、'body'、'body_pose'、'left_arm'、'right_arm'、
-                  'left_gripper'、'right_gripper'、'arm'（单臂模式）、'gripper'（单臂模式）
-            position_threshold: 关节位置阈值（仅用于 head 和 body），如果为 None 则使用默认值
-            arm_pose_threshold: 笛卡尔末端位置容差（米），传给左右臂 ``check_arrival`` 与 body_pose；None 用 config 默认
-            arm_orient_threshold: 笛卡尔末端姿态角度容差（度）；None 用 config 默认
-        
-        Returns:
-            包含到达状态和距离信息的字典，如果未连接则返回 None
-        """
+        """Check if head, body, arms, or grippers have arrived at target."""
         if not self.is_connected:
             return None
         
@@ -4624,32 +4611,7 @@ class ROS2RobotInterface:
         wall_timeout_guard: Optional[float] = None,
         on_poll: Optional[Callable[[Optional[Dict[str, Any]], float], None]] = None,
     ) -> Dict[str, Any]:
-        """Wait until the specified part arrives at target.
-
-        This method wraps ``check_arrive`` with a polling loop and timeout control.
-        It prefers arrival checks over fixed sleeps, while still providing a timeout
-        safeguard for unstable communication or unreachable targets.
-
-        Args:
-            part: Part name accepted by ``check_arrive`` (e.g. ``arm``, ``gripper``,
-                ``left_arm``, ``left_gripper``, ``body_pose``).
-            timeout: Maximum wait time in seconds.
-            poll_period: Polling interval in seconds.
-            position_threshold: Optional threshold forwarded to ``check_arrive`` (head/body 关节)。
-            arm_pose_threshold: 笛卡尔到位位置阈值（米），用于手臂与 ``body_pose``，见 ``check_arrive``。
-            arm_orient_threshold: 笛卡尔到位姿态角度阈值（度），用于手臂与 ``body_pose``，见 ``check_arrive``。
-            time_now_fn: Optional custom clock function. Use this when timeout should
-                follow simulation time instead of wall time.
-            sleep_fn: Optional sleep function paired with ``time_now_fn``.
-            wall_timeout_guard: Optional wall-time guard (seconds) to prevent hard
-                hangs when simulation clock is paused forever.
-
-        Returns:
-            Dict containing:
-            - ``arrived`` (bool): Whether target was reached.
-            - ``elapsed`` (float): Elapsed wait time in seconds.
-            - ``result`` (dict | None): Last result from ``check_arrive``.
-        """
+        """Wait until the specified part arrives at target."""
         now_fn = time_now_fn or time.monotonic
         wait_fn = sleep_fn or time.sleep
 
@@ -4755,9 +4717,11 @@ class ROS2RobotInterface:
         left_target_positions: Optional[List[float]] = None,
         right_target_positions: Optional[List[float]] = None,
         body_target_positions: Optional[List[float]] = None,
+        head_target_positions: Optional[List[float]] = None,
         left_check_indices: Optional[Sequence[int]] = None,
         right_check_indices: Optional[Sequence[int]] = None,
         body_check_indices: Optional[Sequence[int]] = None,
+        head_check_indices: Optional[Sequence[int]] = None,
         timeout: float = 3.0,
         poll_period: float = 0.05,
         joint_tolerance: float = 0.03,
@@ -4766,25 +4730,23 @@ class ROS2RobotInterface:
         sleep_fn: Optional[Callable[[float], None]] = None,
         on_poll: Optional[Callable[[Dict[str, Any], float], None]] = None,
     ) -> Dict[str, Any]:
-        """Wait until joints reach target positions (MoveJ-friendly).
-
-        Checks left arm, right arm, and optionally body joints.
-        All specified groups must be within ``joint_tolerance`` to be considered arrived.
-
-        When ``*_check_indices`` is set, only those 0-based joint indices are compared
-        (passive hold-current slots from partial absolute specs are skipped).
-        ``angular_wrap`` uses shortest angular distance for revolute joints.
-        """
+        """Wait until joints reach target positions (MoveJ-friendly)."""
         now_fn = time_now_fn or time.monotonic
         wait_fn = sleep_fn or time.sleep
 
-        if left_target_positions is None and right_target_positions is None and body_target_positions is None:
+        if (
+            left_target_positions is None
+            and right_target_positions is None
+            and body_target_positions is None
+            and head_target_positions is None
+        ):
             return {
                 "arrived": False,
                 "elapsed": 0.0,
                 "left_error_max_abs": None,
                 "right_error_max_abs": None,
                 "body_error_max_abs": None,
+                "head_error_max_abs": None,
                 "reason": "no_target",
             }
 
@@ -4813,13 +4775,11 @@ class ROS2RobotInterface:
                 return None, {}
             return max(per_joint.values()), per_joint
 
-        def _get_body_positions() -> Optional[List[float]]:
-            try:
-                state = self._get_joint_state_ref(categorized=True) or {}
-                positions = state.get("body", {}).get("positions")
-                return list(positions) if positions else None
-            except Exception:
+        def _positions_from_state(state: Optional[dict], category: str) -> Optional[List[float]]:
+            if not state:
                 return None
+            positions = state.get(category, {}).get("positions")
+            return list(positions) if positions else None
 
         start = now_fn()
         last_result: Dict[str, Any] = {
@@ -4828,16 +4788,39 @@ class ROS2RobotInterface:
             "left_error_max_abs": None,
             "right_error_max_abs": None,
             "body_error_max_abs": None,
+            "head_error_max_abs": None,
             "left_current_len": 0,
             "right_current_len": 0,
+            "body_current_len": 0,
+            "head_current_len": 0,
             "left_target_len": len(left_target_positions) if left_target_positions is not None else 0,
             "right_target_len": len(right_target_positions) if right_target_positions is not None else 0,
+            "body_target_len": len(body_target_positions) if body_target_positions is not None else 0,
+            "head_target_len": len(head_target_positions) if head_target_positions is not None else 0,
             "reason": "timeout",
         }
+        need_categorized = (
+            body_target_positions is not None or head_target_positions is not None
+        )
 
         while (now_fn() - start) <= timeout:
             left_current, right_current = self._get_current_arm_joint_positions()
-            body_current = _get_body_positions() if body_target_positions is not None else None
+            categorized = None
+            if need_categorized:
+                try:
+                    categorized = self._get_joint_state_ref(categorized=True) or {}
+                except Exception:
+                    categorized = None
+            body_current = (
+                _positions_from_state(categorized, "body")
+                if body_target_positions is not None
+                else None
+            )
+            head_current = (
+                _positions_from_state(categorized, "head")
+                if head_target_positions is not None
+                else None
+            )
 
             left_err, left_per = _max_abs_error(
                 left_current, left_target_positions, left_check_indices
@@ -4848,26 +4831,52 @@ class ROS2RobotInterface:
             body_err, body_per = _max_abs_error(
                 body_current, body_target_positions, body_check_indices
             )
+            head_err, head_per = _max_abs_error(
+                head_current, head_target_positions, head_check_indices
+            )
 
-            left_ok  = (left_err  is not None and left_err  <= joint_tolerance) if left_target_positions  is not None else True
-            right_ok = (right_err is not None and right_err <= joint_tolerance) if right_target_positions is not None else True
-            body_ok  = (body_err  is not None and body_err  <= joint_tolerance) if body_target_positions  is not None else True
+            left_ok = (
+                (left_err is not None and left_err <= joint_tolerance)
+                if left_target_positions is not None
+                else True
+            )
+            right_ok = (
+                (right_err is not None and right_err <= joint_tolerance)
+                if right_target_positions is not None
+                else True
+            )
+            body_ok = (
+                (body_err is not None and body_err <= joint_tolerance)
+                if body_target_positions is not None
+                else True
+            )
+            head_ok = (
+                (head_err is not None and head_err <= joint_tolerance)
+                if head_target_positions is not None
+                else True
+            )
 
             elapsed = now_fn() - start
-            all_ok = bool(left_ok and right_ok and body_ok)
+            all_ok = bool(left_ok and right_ok and body_ok and head_ok)
             last_result = {
                 "arrived": all_ok,
                 "elapsed": elapsed,
                 "left_error_max_abs": left_err,
                 "right_error_max_abs": right_err,
                 "body_error_max_abs": body_err,
+                "head_error_max_abs": head_err,
                 "left_joint_errors": left_per,
                 "right_joint_errors": right_per,
                 "body_joint_errors": body_per,
+                "head_joint_errors": head_per,
                 "left_current_len": len(left_current) if left_current is not None else 0,
                 "right_current_len": len(right_current) if right_current is not None else 0,
+                "body_current_len": len(body_current) if body_current is not None else 0,
+                "head_current_len": len(head_current) if head_current is not None else 0,
                 "left_target_len": len(left_target_positions) if left_target_positions is not None else 0,
                 "right_target_len": len(right_target_positions) if right_target_positions is not None else 0,
+                "body_target_len": len(body_target_positions) if body_target_positions is not None else 0,
+                "head_target_len": len(head_target_positions) if head_target_positions is not None else 0,
                 "reason": "ok" if all_ok else "waiting",
             }
             if on_poll is not None:
@@ -4879,6 +4888,8 @@ class ROS2RobotInterface:
                 return last_result
             wait_fn(max(0.0, poll_period))
 
+        last_result["reason"] = "timeout"
+        last_result["elapsed"] = now_fn() - start
         return last_result
     
     def lookup_transform(self, target_frame: str, source_frame: str, 

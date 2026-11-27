@@ -2509,13 +2509,25 @@ gripper_result = interface.left_gripper_handler.check_arrival(current_position, 
 
 ### 等待到达
 
-#### `wait_until_arrive(part: str = "arm", timeout: float = 3.0, poll_period: float = 0.05, position_threshold: Optional[float] = None, ...) -> Dict[str, Any]`
+#### `wait_until_arrive(part: str = "arm", timeout: float = 3.0, poll_period: float = 0.05, position_threshold: Optional[float] = None, *, arm_pose_threshold=None, arm_orient_threshold=None, time_now_fn=None, sleep_fn=None, wall_timeout_guard=None, on_poll=None) -> Dict[str, Any]`
 
 **功能：** 轮询 `check_arrive()` 并在超时前等待指定部分到达目标，替代固定 `sleep`。
 
 **原理：**
 - 类型：本地轮询（不额外发 ROS 命令）
 - 底层数据源与 `check_arrive(part=...)` 相同
+
+**参数：**
+- `part`：传给 `check_arrive` 的部分名（如 `arm` / `left_arm` / `head` / `body` / `body_pose` / `gripper`）
+- `timeout`：最长等待时间（秒）；`<= 0` 时只检查一次立即返回
+- `poll_period`：轮询间隔（秒），默认 `0.05`
+- `position_threshold`：头/身关节阈值（弧度），转发到 `check_arrive`
+- `arm_pose_threshold`：笛卡尔位置阈值（米），用于手臂与 `body_pose`
+- `arm_orient_threshold`：笛卡尔姿态阈值（度），用于手臂与 `body_pose`
+- `time_now_fn`：可选自定义时钟（如仿真时间）；默认 `time.monotonic`
+- `sleep_fn`：与 `time_now_fn` 配对的 sleep；默认 `time.sleep`
+- `wall_timeout_guard`：可选墙钟上限（秒）；仿真时钟停住时防止死等
+- `on_poll`：每次轮询回调 `(check_arrive_result | None, elapsed)`
 
 **返回值：**
 ```python
@@ -2537,7 +2549,7 @@ if not wait_result["arrived"]:
     print(f"超时未到达，耗时: {wait_result['elapsed']:.2f}s")
 ```
 
-#### `wait_until_joint_arrive(*, left_target_positions=None, right_target_positions=None, body_target_positions=None, left_check_indices=None, right_check_indices=None, body_check_indices=None, timeout=3.0, poll_period=0.05, joint_tolerance=0.03, angular_wrap=True, ...) -> Dict[str, Any]`
+#### `wait_until_joint_arrive(*, left_target_positions=None, right_target_positions=None, body_target_positions=None, head_target_positions=None, left_check_indices=None, right_check_indices=None, body_check_indices=None, head_check_indices=None, timeout=3.0, poll_period=0.05, joint_tolerance=0.03, angular_wrap=True, time_now_fn=None, sleep_fn=None, on_poll=None) -> Dict[str, Any]`
 
 **功能：** 按关节角目标等待到达（适合 MoveJ / `send_coordinated_joint_positions` 后）。
 
@@ -2547,22 +2559,30 @@ if not wait_result["arrived"]:
 - 目标值：调用方传入的列表，不读控制器 current_target 话题
 
 **参数：**
-- `*_target_positions`：各组目标角；至少一组非空
+- `*_target_positions`：各组目标角（left / right / body / head）；至少一组非空
 - `*_check_indices`：仅比较这些 0-based 索引（偏绝对目标时跳过 hold 关节）
-- `joint_tolerance`：最大绝对误差阈值（弧度）
+- `timeout`：最长等待时间（秒），默认 `3.0`
+- `poll_period`：轮询间隔（秒），默认 `0.05`
+- `joint_tolerance`：最大绝对误差阈值（弧度），默认 `0.03`
 - `angular_wrap`（默认 `True`）：用最短角距离比较旋转关节
+- `time_now_fn`：可选自定义时钟（如仿真时间）；默认 `time.monotonic`
+- `sleep_fn`：与 `time_now_fn` 配对的 sleep；默认 `time.sleep`
+- `on_poll`：每次轮询回调 `(result, elapsed)`
 
 **返回值（节选）：**
 ```python
 {
     "arrived": bool,
     "elapsed": float,
+    "reason": "ok" | "waiting" | "timeout" | "no_target",
     "left_error_max_abs": float | None,
     "right_error_max_abs": float | None,
     "body_error_max_abs": float | None,
+    "head_error_max_abs": float | None,
     "left_joint_errors": dict[int, float],   # 被检查关节的逐关节误差
     "right_joint_errors": dict[int, float],
     "body_joint_errors": dict[int, float],
+    "head_joint_errors": dict[int, float],
 }
 ```
 
@@ -2572,6 +2592,13 @@ if not wait_result["arrived"]:
 result = interface.wait_until_joint_arrive(
     body_target_positions=body_q,
     body_check_indices=[3],
+    timeout=5.0,
+    joint_tolerance=0.03,
+)
+
+# 头部关节到位
+result = interface.wait_until_joint_arrive(
+    head_target_positions=head_q,
     timeout=5.0,
     joint_tolerance=0.03,
 )
