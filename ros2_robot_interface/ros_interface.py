@@ -87,7 +87,7 @@ class ROS2RobotInterface(
         "HOME_JOINT_OFF": ("home_joint_reference_enabled", 0),
     }
     MODE_SWITCH_SETTLE_TIME_SEC: float = 0.1
-
+    
     def __init__(self, config: ROS2RobotInterfaceConfig):
         self.config = config
         self.robot_node: Node | None = None
@@ -272,14 +272,14 @@ class ROS2RobotInterface(
 
     def list_nodes(self, include_hidden_nodes: bool = False) -> List[Dict[str, str]]:
         return _list_nodes(node=self._graph_node(), include_hidden_nodes=include_hidden_nodes)
-
+    
     def list_node_parameters(self, full_node_name: str) -> List[Dict[str, Any]]:
         """查询指定节点的可动态配置参数。详见 utils.discovery.list_node_parameters() 的文档。"""
         return _list_node_parameters(
             full_node_name=full_node_name,
             node=self._graph_node(),
         )
-
+    
     def set_node_parameters(
         self,
         full_node_name: str,
@@ -296,7 +296,7 @@ class ROS2RobotInterface(
             self._waist_lifting_enabled = bool(parameters["waist_lifting_enabled"])
             self._waist_lifting_node = full_node_name
         return ok
-
+    
     def _fsm_state_callback(self, msg: Int32) -> None:
         """Callback for FSM state topic (/fsm_state)."""
         try:
@@ -310,7 +310,7 @@ class ROS2RobotInterface(
             logger.debug(f"FSM state received (code={state_code})")
         except Exception as e:
             logger.error(f"Error in FSM state callback: {e}", exc_info=True)
-
+    
     def _robot_description_callback(self, msg: String) -> None:
         """Callback for robot description (URDF) messages."""
         try:
@@ -319,7 +319,7 @@ class ROS2RobotInterface(
             logger.debug(f"Robot description received (length: {len(msg.data) if msg.data else 0})")
         except Exception as e:
             logger.error(f"Error in robot description callback: {e}", exc_info=True)
-
+    
     def _body_current_target_callback(self, msg: Float64MultiArray) -> None:
         """Callback for body current target joint messages."""
         try:
@@ -465,7 +465,7 @@ class ROS2RobotInterface(
         
         if was_recovering:
             logger.info("Joint state data recovery: Started receiving joint state messages again")
-
+    
     def _update_gripper_position_history_from_joint_state(self, joint_names: List[str], positions: List[float]) -> None:
         is_dual_arm = self.config.right_end_effector_pose_topic is not None
         
@@ -488,7 +488,7 @@ class ROS2RobotInterface(
                 else:
                     if self.left_gripper_handler:
                         self.left_gripper_handler.update_position_history(gripper_position)
-
+    
     def _get_joint_state_ref(self, categorized: bool = False) -> Dict[str, Any] | None:
         """Get latest joint-state cache by reference (no copy, internal use only)."""
         if not self.is_connected or self.latest_joint_state is None:
@@ -529,7 +529,7 @@ class ROS2RobotInterface(
             return None
         # Keep public API defensive: return a copy to avoid external modifications.
         return state_ref.copy()
-
+    
     def get_last_joint_state_time(self) -> Optional[float]:
         if not self.is_connected:
             return None
@@ -549,10 +549,10 @@ class ROS2RobotInterface(
     def get_body_current_target_pose(self) -> Optional[Pose]:
         """Get latest body target cartesian pose (PoseStamped.pose)."""
         return self.body_current_target_pose
-
+    
     def get_robot_description(self) -> Optional[str]:
         return self.latest_robot_description
-
+    
     def has_robot_description(self) -> bool:
         return self._robot_description_received
 

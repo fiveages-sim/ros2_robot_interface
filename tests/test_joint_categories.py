@@ -118,9 +118,9 @@ def test_name_heuristic_remains_when_no_list_is_configured():
         [],
         [],
     )
-    assert categories["body"]["names"] == ["body_joint1", "waist_yaw_joint"]
-    assert categories["head"]["names"] == ["neck_yaw_joint"]
-    assert categories["other"]["names"] == []
+    assert categories["body"]["names"] == ["body_joint1"]
+    assert categories["head"]["names"] == []
+    assert categories["other"]["names"] == ["neck_yaw_joint", "waist_yaw_joint"]
     assert categories["left_arm"]["names"] == ["left_shoulder"]
 
 
@@ -156,8 +156,14 @@ def test_empty_category_lists_are_filled_from_controller_joints():
         [],
         [],
     )
-    assert categories["body"]["names"] == ["waist_yaw_joint", "waist_pitch_joint"]
-    assert categories["head"]["names"] == ["neck_yaw_joint", "neck_pitch_joint"]
+    assert categories["body"]["names"] == []
+    assert categories["head"]["names"] == []
+    assert categories["other"]["names"] == [
+        "neck_pitch_joint",
+        "waist_yaw_joint",
+        "neck_yaw_joint",
+        "waist_pitch_joint",
+    ]
     assert "body" not in robot._exhaustive_categories
     assert "head" not in robot._exhaustive_categories
 

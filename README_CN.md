@@ -132,7 +132,7 @@ config = ROS2RobotInterfaceConfig(
 
 - WBC：四份名单和 `joints` 都读 `ocs2_wbc_controller`。`send_dual_arm_joint_positions()` 按完整 `joints` 发布到 `/ocs2_wbc_controller/target_joint_position`。名单中的关节使用传入目标，其余关节保持当前角度。`send_body_joint_positions()` / `send_head_joint_positions()` 仍只转发调用方数组，长度必须等于该类在 `joints` 中的成员数。
 - 独立 `body_joint_controller` / `head_joint_controller`：对应名单非空就用名单；没有名单时，用该控制器自己的 `joints` 整表作为该类别。
-- 名单都没配置时，按控制器同一套名字规则归类：以 `body` 或 `waist` 开头、以及 `lift_joint`、`leg_` 归身体；以 `head` 或 `neck` 开头归头部；`left_` / `right_` 前缀归左右臂。控制器启动时也会用这套规则把空的分类名单填进参数。
+- 名单都没配置时，按控制器同一套名字规则归类：以 `body` 开头、以及 `lift_joint`、`leg_` 归身体；以 `head` 开头归头部；`left_` / `right_` 前缀归左右臂。控制器启动时也会用这套规则把空的分类名单填进参数。
 
 `get_joint_state(categorized=True)` 和 `check_arrive(part='body'|'head')` 使用同一套成员和顺序。
 

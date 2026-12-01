@@ -132,7 +132,7 @@ List order is not message order. Message order is the relative order of those me
 
 - WBC: the four lists and `joints` all come from `ocs2_wbc_controller`. `send_dual_arm_joint_positions()` publishes the full `joints` order to `/ocs2_wbc_controller/target_joint_position`. Joints named in the lists use the supplied targets; the rest hold their current angles. `send_body_joint_positions()` and `send_head_joint_positions()` still forward the caller array as-is. Its length must equal the number of that category's members in `joints`.
 - Standalone `body_joint_controller` / `head_joint_controller`: a non-empty list is that category. With no list, that controller's own `joints` parameter is the whole category.
-- When no lists are configured, joints are classified with the same name rule as the controller: a name starting with `body` or `waist`, or equal to `lift_joint`, or starting with `leg_`, is body; a name starting with `head` or `neck` is head; a `left_` / `right_` prefix selects the arm. At startup the controller also fills empty category lists with this rule.
+- When no lists are configured, joints are classified with the same name rule as the controller: a name starting with `body`, or equal to `lift_joint`, or starting with `leg_`, is body; a name starting with `head` is head; a `left_` / `right_` prefix selects the arm. At startup the controller also fills empty category lists with this rule.
 
 `get_joint_state(categorized=True)` and `check_arrive(part='body'|'head')` use the same members and the same order.
 
