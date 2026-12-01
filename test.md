@@ -570,4 +570,5 @@ https://github.com/user-attachments/assets/a0bbc49a-6443-405d-99b3-d6ae84a00de3
 ## 🔗 相关文档
 
 - [API 参考文档](API_REFERENCE.md) - 详细的 API 说明
-- [README](README.md) - 项目概述和快速开始
+- [README](README.md) - 英文概述和快速开始
+- [README_CN](README_CN.md) - 中文概述和快速开始

@@ -134,15 +134,6 @@ class GripperHandler:
             logger.debug(f"{self.label}: Created target_percent publisher for {self.target_percent_topic}")
     
     def send_position_percent(self, percent: float) -> None:
-        """发送夹爪百分比控制命令
-
-        Args:
-            percent: 目标百分比，范围 0.0（完全关闭）~ 1.0（完全打开）
-
-        Raises:
-            ValueError: 如果 percent 不在 [0.0, 1.0] 范围内
-            ROS2NotConnectedError: 如果发布器未初始化（话题未检测到）
-        """
         percent = float(percent)
         if not (0.0 <= percent <= 1.0):
             raise ValueError(f"{self.label}: Invalid percent {percent}, must be in [0.0, 1.0]")
@@ -167,17 +158,6 @@ class GripperHandler:
         logger.debug(f"Published {self.label.lower()} target_percent: {percent} (actual position: {actual_position:.4f})")
 
     def send_joint_positions(self, position: float) -> None:
-        """发送夹爪关节位置命令
-        
-        为了与手臂的 API 保持一致，使用相同的命名 `send_joint_positions()`。
-        夹爪通常只有一个关节，所以直接传入位置值即可。
-        
-        Args:
-            position: 目标关节位置（夹爪只有一个关节）
-            
-        Raises:
-            ROS2NotConnectedError: 如果发布器未初始化
-        """
         if self.command_pub is None:
             raise ROS2NotConnectedError(f"{self.label} command publisher not initialized (command_topic not configured)")
         
@@ -198,16 +178,6 @@ class GripperHandler:
         logger.debug(f"Published {self.label.lower()} joint positions: {clamped_position}")
     
     def send_target_command(self, target_value: int) -> None:
-        """发送夹爪开关控制命令（新方式）
-        
-        使用 target_command 话题进行开关控制，与 VR、RViz、Joystick 保持一致。
-        
-        Args:
-            target_value: 目标值，0=关闭, 1=打开
-            
-        Raises:
-            ValueError: 如果 target_value 不是 0 或 1
-        """
         if target_value not in [0, 1]:
             raise ValueError(f"{self.label}: Invalid target_value {target_value}, must be 0 or 1")
         
@@ -243,13 +213,6 @@ class GripperHandler:
         logger.debug(f"{self.label}: 状态同步更新 (target_command): {action}")
     
     def update_position_history(self, position: float) -> None:
-        """更新位置历史记录
-        
-        从 joint_state 回调中调用，用于维护位置历史记录。
-        
-        Args:
-            position: 当前位置
-        """
         self.position_history.append(position)
         if len(self.position_history) > self.config.gripper_stability_history_size:
             self.position_history.pop(0)
@@ -259,15 +222,6 @@ class GripperHandler:
         current_position: Optional[float],
         threshold: float | None = None
     ) -> Dict[str, Any]:
-        """检查夹爪是否到达目标位置
-        
-        Args:
-            current_position: 当前位置（从 get_joint_state() 获取）
-            threshold: 位置距离阈值，如果为 None 则使用 config.gripper_position_threshold
-            
-        Returns:
-            包含到达状态、距离等信息的字典
-        """
         # 使用 config 中的默认值
         threshold = threshold if threshold is not None else self.config.gripper_position_threshold
         
@@ -298,11 +252,6 @@ class GripperHandler:
         return {'arrived': arrived, 'distance': distance}
     
     def get_target_position(self) -> Optional[float]:
-        """获取当前的目标位置
-        
-        Returns:
-            目标位置，如果未设置则返回 None
-        """
         return self.target_position
     
     def cleanup(self) -> None:
