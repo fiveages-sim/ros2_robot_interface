@@ -9,21 +9,26 @@ FSM_COMPLIANCE = 5
 
 
 def is_body_joint_name(joint_name: str) -> bool:
-    """Whether a joint belongs to the body/waist group.
+    """Whether a joint belongs to the body group.
 
-    Aligned with arms_controller_common StateMoveJ ``isJointInPrefixGroup(..., "body")``:
-    ``lift_joint`` / ``*_lift_joint``, ``body*``, and Galbot-style ``leg_*``.
+    Same rule as ``arms_controller_common::jointNameMatchesCategory(..., "body")``:
+    ``lift_joint``, names starting with ``body``, plus ``leg_*``.
     """
     name = joint_name.lower()
     return (
-        "body" in name
-        or name.startswith("leg_")
-        or name == "lift_joint"
+        name == "lift_joint"
         or name.endswith("_lift_joint")
+        or name.startswith("body")
+        or name.startswith("leg_")
     )
 
 
 def is_head_joint_name(joint_name: str) -> bool:
-    """Whether a joint belongs to the head group."""
-    return "head" in joint_name.lower()
+    """Whether a joint belongs to the head group.
+
+    Same rule as ``arms_controller_common::jointNameMatchesCategory(..., "head")``:
+    names starting with ``head``.
+    """
+    name = joint_name.lower()
+    return name.startswith("head")
 

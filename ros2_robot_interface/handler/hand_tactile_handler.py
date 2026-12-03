@@ -137,20 +137,6 @@ class HandTactileHandler:
         return _callback
 
     def get(self, finger: str) -> "UInt8MultiArray | Dict[str, UInt8MultiArray]":
-        """返回触觉消息对象（不做拷贝，也不做 reshape）
-
-        Args:
-            finger: 手指名，取 thumb / index / middle / ring / pinky，
-                或 ``"all"`` 表示一次取回五根手指（大小写不敏感）
-
-        Returns:
-            单指时返回 std_msgs/msg/UInt8MultiArray（layout.dim 为 [row, column]，
-            data 行优先）；``finger="all"`` 时返回 ``{手指名: 消息}`` 字典。
-
-        Raises:
-            ValueError: 手指名非法
-            ROS2InterfaceError: 该侧未配置触觉话题前缀，或尚未收到对应手指的消息
-        """
         finger_key = str(finger).strip().lower()
 
         if finger_key == TACTILE_ALL:
@@ -182,31 +168,6 @@ class HandTactileHandler:
         return msg
 
     def get_rate(self, finger: str) -> "float | Dict[str, float]":
-        """统计缓存更新频率（Hz），即回调触发频率
-
-        衡量的是本进程实际收到帧的速率。缓存在回调里写，因此该值就是缓存更新
-        频率；若与 ``ros2 topic hz`` 的读数对不上，说明 QoS 队列溢出丢帧或
-        executor 被拖慢，而非话题本身变慢。
-
-        统计口径与 ``ros2 topic hz`` 一致：保留最近 ``RATE_WINDOW_SIZE`` 个帧
-        间隔（计数窗，非时间窗），取 ``1 / 间隔均值``。因此两边的默认读数可以
-        直接对照；缩小对照窗口时用 ``ros2 topic hz --window <N>``。
-
-        ``ros2 topic hz`` 在距上次打印 1 秒内没有新消息时干脆不输出；函数调用
-        没法"不输出"，因此这里改为：距最后一帧超过 ``RATE_STALE_SEC`` 返回
-        ``0.0``。**与 get() 不同，无数据时不抛异常而是返回 0.0** —— 频率查询是
-        诊断手段，链路断掉时「频率为 0」正是最有用的结论。
-
-        Args:
-            finger: 手指名，或 ``"all"``（大小写不敏感）
-
-        Returns:
-            单指时为 float（Hz）；``finger="all"`` 时为 ``{手指名: Hz}`` 字典。
-            尚无间隔样本、或距最后一帧超过 ``RATE_STALE_SEC`` 时为 ``0.0``。
-
-        Raises:
-            ValueError: 手指名非法（唯一会抛的异常）
-        """
         finger_key = str(finger).strip().lower()
 
         if finger_key == TACTILE_ALL:

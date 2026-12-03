@@ -23,6 +23,7 @@
   - [检查到达](#检查到达-3)
 - [身体控制](#身体控制)
   - [发送命令](#发送命令-4)
+  - [升降腰判定](#升降腰判定)
   - [腰部位姿 Action](#腰部位姿-action)
   - [获取状态](#获取状态-4)
   - [检查到达](#检查到达-4)
@@ -527,16 +528,16 @@ if left_result['arrived'] and right_result['arrived']:
 - `left_arm_positions` (List[float]): 左臂关节位置列表（弧度）
 - `right_arm_positions` (List[float]): 右臂关节位置列表（弧度）
 - `body_positions` (Optional[List[float]]): 躯干目标；仅 WBC 生效。省略时从 `/joint_states` 读当前角
-- `head_positions` (Optional[List[float]]): 头部目标；仅 WBC 生效。省略时从 `/joint_states` 读当前角
+- `head_positions` (Optional[List[float]]): 头部目标；仅 WBC 生效。省略时从 `/joint_states` 读当前角。WBC 合成发布时缓存该目标，供 `check_arrive(part='head'/'body')` 使用
 
 **说明：**
 - 同时控制左臂和右臂的所有关节，发布到统一的 topic
 - **自动检测控制器类型**：
-  - **WBC 控制器** (`/ocs2_wbc_controller/target_joint_position`)：`body_joints + left_arm_joints + right_arm_joints + head_joints`，顺序优先遵循 `config.joint_names`
+  - **WBC 控制器** (`/ocs2_wbc_controller/target_joint_position`)：控制器名单非空时，按 `joints` 的完整顺序发布，规则见 [README_CN.md「关节分类」](README_CN.md#关节分类)。没有名单时仍是 `body + left + right + head`，顺序优先遵循 `config.joint_names`
     - 未传入 `body_positions` / `head_positions` 时从当前关节状态补齐
-    - 如果没有身体关节数据，使用默认值（4 个零值）
+    - 没有名单且没有身体关节数据时，使用默认值（4 个零值）
   - **ARM 控制器** (`/ocs2_arm_controller/target_joint_position`)：只需要 `left_arm_joints + right_arm_joints`（14 个关节）；传入 body/head 会被忽略并告警
-- 左臂和右臂的关节数量必须相同
+- 没有控制器名单时，左臂和右臂的关节数量必须相同。名单已配置时，两侧长度分别等于各自在 `joints` 中的成员数
 
 **Raises:**
 - `ROS2NotConnectedError`: 如果接口未连接或发布器未初始化
@@ -548,13 +549,15 @@ if left_result['arrived'] and right_result['arrived']:
 left_positions = [0.0, 0.5, -1.57, 0.0, 1.57, 0.0, 0.0]
 right_positions = [0.0, -0.5, 1.57, 0.0, -1.57, 0.0, 0.0]
 
-# 发送双臂关节位置（自动检测控制器类型并添加身体关节）
 interface.send_dual_arm_joint_positions(left_positions, right_positions)
 
-# WBC 控制器会自动添加身体关节：
-# 最终发送：[body_joint1-4] + [left_joint1-7] + [right_joint1-7] = 18个关节
-# ARM 控制器只发送双臂关节：
-# 最终发送：[left_joint1-7] + [right_joint1-7] = 14个关节
+body = [-1.353, -2.660, -1.307, 0.0]
+interface.send_dual_arm_joint_positions(left_positions, right_positions, body_positions=body)
+
+head = [0.1, -0.1]
+interface.send_dual_arm_joint_positions(
+    left_positions, right_positions, body_positions=body, head_positions=head
+)
 ```
 
 **注意事项：**
@@ -1420,6 +1423,66 @@ target.orientation.w = 1.0
 interface.send_body_target_stamped("base_link", target)
 ```
 
+#### `send_head_target(pose: Pose) -> None`
+
+**功能：** 发送 head 绝对位姿目标（控制器 base_frame 坐标系下）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`config.head_target_topic`（自动检测 `/head_target`）
+- 消息：`geometry_msgs/msg/Pose`
+
+**参数：**
+- `pose` (`Pose`): 目标位姿，位于控制器 base_frame 坐标系下
+
+**说明：**
+- 未检测到 topic 时 `logger.warning` 后返回，不抛异常
+- 发布前清空 `head_current_target_pose`
+
+#### `send_head_target_stamped(frame_id: str = "", pose: Optional[Pose] = None) -> None`
+
+**功能：** 发送带坐标系信息的 head 绝对位姿目标（PoseStamped）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`{config.head_target_topic}/stamped`
+- 消息：`geometry_msgs/msg/PoseStamped`
+
+**参数：**
+- `frame_id` (`str`): 目标位姿所在坐标系
+- `pose` (`Optional[Pose]`): 目标位姿；必须提供，否则抛 `ValueError`
+
+**说明：**
+- 未检测到 topic 时 `logger.warning` 后返回，不抛异常
+- 发布前清空 `head_current_target_pose`
+
+### 升降腰判定
+
+升降、旋转和 phi 由控制器参数 `waist_lifting_enabled` 统一开关。控制器只在该参数为 `true` 时创建这组话题和 action。连接时按当前模式发现话题：WBC 用 `/ocs2_wbc_controller/` 前缀，否则用 `/body_joint_controller/`，不跨模式回退；显式配置的话题优先。话题存在不等于可以发送。`body_link3` 相对 `base_footprint` 的 x/z/phi 也只在该参数为 `true` 时有定义。身体关节位置命令不走这个判定。
+
+#### `get_waist_lifting_enabled() -> bool | None`
+
+**功能：** 判断当前机器人是否启用升降腰。
+
+**原理：**
+- 类型：参数服务（读缓存；首次未命中时查询）
+- 查询顺序：`body_controller`，然后 `/body_joint_controller`，然后 `/ocs2_wbc_controller`。节点名会补上本接口的 namespace
+- 只查询图里实际存在的节点。读到 `waist_lifting_enabled` 后缓存 `true` 或 `false`
+- 没有任何候选节点声明该参数时返回 `None`，不缓存，下次调用再查
+- `set_node_parameters()` 成功写入 `waist_lifting_enabled` 时，用写入值更新缓存
+
+**返回值：**
+- `True` / `False`：控制器已声明并给出的值
+- `None`：尚未确认。发送侧把 `None` 与 `False` 同样视为不可用
+
+下面的升降腰 Topic、速度比例和 Action 在发布或等待 server 之前都调用该结果。不是 `True` 时 `logger.warning` 后返回，不发布、不切换 FSM。`wait_for_waist_lifting_pose_action_server()` 返回 `False`。未连接时这些发送方法仍先抛 `ROS2NotConnectedError`。
+
+**示例：**
+```python
+if interface.get_waist_lifting_enabled():
+    interface.send_waist_lifting_pose_relative(0.0, 0.05, 0.0)
+```
+
 #### `send_waist_lifting_pose_relative(dx: float, dz: float, dphi: float) -> None`
 
 > ⚠️ **兼容旧接口：** 新代码统一使用对应的 `execute_waist_lifting_pose_*_action`；本 Topic 仅用于兼容既有调用，不提供执行结果与可达性信息。推荐替换为 `execute_waist_lifting_pose_relative_action(dx, dz, dphi)`。
@@ -1433,6 +1496,7 @@ interface.send_body_target_stamped("base_link", target)
   - WBC：`/ocs2_wbc_controller/waist_lifting_pose_relative`
 - 消息：`std_msgs/msg/Float64MultiArray`，数据 `[dx, dz, dphi]`
 - 隐式 FSM：切到 MOVEJ
+- 前置：`get_waist_lifting_enabled()` 为 `true`
 - 执行参数：`body_controller` 上的 `waist_lifting_duration`（默认 3 s）
 
 **参数：**
@@ -1461,6 +1525,7 @@ interface.send_waist_lifting_pose_relative(0.02, 0.05, 0.10)
   - WBC：`/ocs2_wbc_controller/waist_lifting_pose_absolute`
 - 消息：`std_msgs/msg/Float64MultiArray`，数据 `[x, z, phi]`
 - 隐式 FSM：切到 MOVEJ
+- 前置：`get_waist_lifting_enabled()` 为 `true`
 - 执行参数：`body_controller` 上的 `waist_lifting_duration`（默认 3 s）
 
 **参数：**
@@ -1488,6 +1553,7 @@ interface.send_waist_lifting_pose_absolute(0.12, 0.45, 0.20)
   - WBC：`/ocs2_wbc_controller/waist_lifting_command`
 - 消息：`std_msgs/msg/Float64`
 - 隐式 FSM：切到 MOVEJ
+- 前置：`get_waist_lifting_enabled()` 为 `true`
 - 执行参数：实际速度 = `scale × waist_lifting_default_parameter[0]`，三项为 `[目标速度, 最大加速度, 最大加加速度]`
 
 **示例：**
@@ -1506,11 +1572,34 @@ interface.send_waist_lifting_velocity_scale(0.3)
   - WBC：`/ocs2_wbc_controller/waist_turning_command`
 - 消息：`std_msgs/msg/Float64`
 - 隐式 FSM：切到 MOVEJ
+- 前置：`get_waist_lifting_enabled()` 为 `true`
 - 执行参数：实际速度 = `scale × waist_turning_default_parameter[0]`，三项含义同上
 
 **示例：**
 ```python
 interface.send_waist_turning_velocity_scale(-0.2)
+```
+
+#### `send_waist_phi_velocity_scale(velocity_scale: float) -> None`
+
+**功能：** 发送 body_joint3 phi 速度比例（[-1, 1]）。正值前倾，负值后仰。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`config.waist_phi_command_topic`
+  - split：`/body_joint_controller/waist_phi_command`
+  - WBC：`/ocs2_wbc_controller/waist_phi_command`
+- 消息：`std_msgs/msg/Float64`
+- 前置：`get_waist_lifting_enabled()` 为 `true`
+- 执行参数：实际速度 = `scale × waist_phi_default_parameter[0]`，三项为 `[目标速度, 最大加速度, 最大加加速度]`
+
+**说明：**
+- 非零值会持续驱动 phi，发送 `0.0` 才停止。停止发布不会让控制器自己停下来
+
+**示例：**
+```python
+interface.send_waist_phi_velocity_scale(0.3)
+interface.send_waist_phi_velocity_scale(0.0)
 ```
 
 ---
@@ -1527,6 +1616,7 @@ interface.send_waist_turning_velocity_scale(-0.2)
 - 类型：Action（探测 server）
 - 名称：`config.waist_lifting_pose_action_name`（可自动检测 `/ocs2_wbc_controller/waist_lifting_pose` 或 `/body_joint_controller/waist_lifting_pose`）
 - 类型：`arms_ros2_control_msgs/action/WaistLiftingPose`
+- 前置：`get_waist_lifting_enabled()` 不是 `true` 时直接返回 `False`，不调用 `wait_for_server`
 
 #### `execute_waist_lifting_pose_action(mode, x, z, phi, *, auto_switch_fsm=True, feedback_callback=None, timeout=30.0, wait_for_server_timeout=5.0) -> Any`
 
@@ -1538,6 +1628,7 @@ interface.send_waist_turning_velocity_scale(-0.2)
 - 类型：`arms_ros2_control_msgs/action/WaistLiftingPose`
 - `mode`：`WaistLiftingPose.Goal.MODE_ABSOLUTE` 或 `MODE_RELATIVE`
 - 隐式 FSM：默认切到 MOVEJ
+- 前置：`get_waist_lifting_enabled()` 为 `true`；否则返回 `None`，不发送 goal
 - 执行参数：`body_controller` 上的 `waist_lifting_duration`（默认 3 s）
 
 **参数：**
@@ -2509,13 +2600,25 @@ gripper_result = interface.left_gripper_handler.check_arrival(current_position, 
 
 ### 等待到达
 
-#### `wait_until_arrive(part: str = "arm", timeout: float = 3.0, poll_period: float = 0.05, position_threshold: Optional[float] = None, ...) -> Dict[str, Any]`
+#### `wait_until_arrive(part: str = "arm", timeout: float = 3.0, poll_period: float = 0.05, position_threshold: Optional[float] = None, *, arm_pose_threshold=None, arm_orient_threshold=None, time_now_fn=None, sleep_fn=None, wall_timeout_guard=None, on_poll=None) -> Dict[str, Any]`
 
 **功能：** 轮询 `check_arrive()` 并在超时前等待指定部分到达目标，替代固定 `sleep`。
 
 **原理：**
 - 类型：本地轮询（不额外发 ROS 命令）
 - 底层数据源与 `check_arrive(part=...)` 相同
+
+**参数：**
+- `part`：传给 `check_arrive` 的部分名（如 `arm` / `left_arm` / `head` / `body` / `body_pose` / `gripper`）
+- `timeout`：最长等待时间（秒）；`<= 0` 时只检查一次立即返回
+- `poll_period`：轮询间隔（秒），默认 `0.05`
+- `position_threshold`：头/身关节阈值（弧度），转发到 `check_arrive`
+- `arm_pose_threshold`：笛卡尔位置阈值（米），用于手臂与 `body_pose`
+- `arm_orient_threshold`：笛卡尔姿态阈值（度），用于手臂与 `body_pose`
+- `time_now_fn`：可选自定义时钟（如仿真时间）；默认 `time.monotonic`
+- `sleep_fn`：与 `time_now_fn` 配对的 sleep；默认 `time.sleep`
+- `wall_timeout_guard`：可选墙钟上限（秒）；仿真时钟停住时防止死等
+- `on_poll`：每次轮询回调 `(check_arrive_result | None, elapsed)`
 
 **返回值：**
 ```python
@@ -2537,7 +2640,7 @@ if not wait_result["arrived"]:
     print(f"超时未到达，耗时: {wait_result['elapsed']:.2f}s")
 ```
 
-#### `wait_until_joint_arrive(*, left_target_positions=None, right_target_positions=None, body_target_positions=None, left_check_indices=None, right_check_indices=None, body_check_indices=None, timeout=3.0, poll_period=0.05, joint_tolerance=0.03, angular_wrap=True, ...) -> Dict[str, Any]`
+#### `wait_until_joint_arrive(*, left_target_positions=None, right_target_positions=None, body_target_positions=None, head_target_positions=None, left_check_indices=None, right_check_indices=None, body_check_indices=None, head_check_indices=None, timeout=3.0, poll_period=0.05, joint_tolerance=0.03, angular_wrap=True, time_now_fn=None, sleep_fn=None, on_poll=None) -> Dict[str, Any]`
 
 **功能：** 按关节角目标等待到达（适合 MoveJ / `send_coordinated_joint_positions` 后）。
 
@@ -2547,22 +2650,30 @@ if not wait_result["arrived"]:
 - 目标值：调用方传入的列表，不读控制器 current_target 话题
 
 **参数：**
-- `*_target_positions`：各组目标角；至少一组非空
+- `*_target_positions`：各组目标角（left / right / body / head）；至少一组非空
 - `*_check_indices`：仅比较这些 0-based 索引（偏绝对目标时跳过 hold 关节）
-- `joint_tolerance`：最大绝对误差阈值（弧度）
+- `timeout`：最长等待时间（秒），默认 `3.0`
+- `poll_period`：轮询间隔（秒），默认 `0.05`
+- `joint_tolerance`：最大绝对误差阈值（弧度），默认 `0.03`
 - `angular_wrap`（默认 `True`）：用最短角距离比较旋转关节
+- `time_now_fn`：可选自定义时钟（如仿真时间）；默认 `time.monotonic`
+- `sleep_fn`：与 `time_now_fn` 配对的 sleep；默认 `time.sleep`
+- `on_poll`：每次轮询回调 `(result, elapsed)`
 
 **返回值（节选）：**
 ```python
 {
     "arrived": bool,
     "elapsed": float,
+    "reason": "ok" | "waiting" | "timeout" | "no_target",
     "left_error_max_abs": float | None,
     "right_error_max_abs": float | None,
     "body_error_max_abs": float | None,
+    "head_error_max_abs": float | None,
     "left_joint_errors": dict[int, float],   # 被检查关节的逐关节误差
     "right_joint_errors": dict[int, float],
     "body_joint_errors": dict[int, float],
+    "head_joint_errors": dict[int, float],
 }
 ```
 
@@ -2575,11 +2686,30 @@ result = interface.wait_until_joint_arrive(
     timeout=5.0,
     joint_tolerance=0.03,
 )
+
+# 头部关节到位
+result = interface.wait_until_joint_arrive(
+    head_target_positions=head_q,
+    timeout=5.0,
+    joint_tolerance=0.03,
+)
 ```
 
 ---
 
 ### 坐标转换
+
+#### `convert_ee_frame_pose(pose, ee_frame, command_frame, timeout=None) -> Pose`
+
+**功能：** 把 `ee_frame` 上的期望位姿换成运控实际跟踪的 `command_frame` 位姿。
+
+**参数：**
+- `pose`: 与返回值在同一参考系，例如 `base_link`
+- `ee_frame`: 希望到达该位姿的 link，例如夹爪尖
+- `command_frame`: 控制器实际跟踪的 link，例如腕部 TCP
+- `timeout`: 查询两者刚体偏置时的 TF 超时；缺变换时抛 `ValueError`
+
+偏置来自实时 TF，不使用写死的常数。两个 frame 相同时原样返回 `pose`。
 
 #### `lookup_transform(target_frame: str, source_frame: str, timeout: Optional[float] = None) -> Optional[TransformStamped]`
 
@@ -2735,7 +2865,7 @@ interface.set_node_parameters(interface.body_controller, {"waist_lifting_duratio
 | `send_head_joint_trajectory` | `head_joint_controller` | 同上 |
 | `send_target_command`（离散开合） / `send_position_percent`（百分比） | 对应左/右 `hand_controller`（BasicJointController） | `target_command_enabled`（是否订阅离散/百分比 topic）、`target_command_close_config` / `target_command_open_config`（选择 `home_<index>` 配置，默认 1 / 0，YAML 可覆盖）、`target_command_hold_joints`（执行离散/百分比时保持当前值的关节） |
 | `send_target_command` / `send_position_percent`（开合/百分比） | 对应左/右 `gripper_controller`（AdaptiveGripperController） | `use_effort_interface`、`force_threshold`、`force_feedback_ratio`（`0` 触发阈值后停在当前位置，`1` 继续到原目标）；`send_joint_positions` 为 direct position mode，不使用力反馈 |
-| `send_waist_lifting_pose_*`、`execute_waist_lifting_pose_*_action` | `body_controller` | `waist_lifting_duration`（默认 3 s） |
+| `send_waist_lifting_pose_*`、`execute_waist_lifting_pose_*_action`、`send_waist_*_velocity_scale` | `body_controller` | 先要求 `waist_lifting_enabled` 为 `true`，见 [升降腰判定](#升降腰判定)。时长为 `waist_lifting_duration`（默认 3 s） |
 | `send_waist_lifting_velocity_scale` / `send_waist_turning_velocity_scale` | `body_controller` | `waist_lifting_default_parameter` / `waist_turning_default_parameter` = `[目标速度, 最大加速度, 最大加加速度]`；实际速度 = `scale × 第一项` |
 
 MoveL / MoveC Action 的时长写在 goal 里；六个笛卡尔 `max_*` 省略时回退 `cartesian_defaults.*`。MoveJ Action（`joint_trajectory_with_para`）的 `max_velocity` / `max_acceleration` / `max_jerk` 省略时回退控制器节点参数 `movej_max_velocity` / `movej_max_acceleration` / `movej_max_jerk`（默认 2.0 / 4.0 / 20.0），总时长写在 Goal 的 `movej_trajectory_duration` 中（未提供时间则沿用当前控制器参数）。力控见 `set_compliance_force`。
@@ -2766,6 +2896,63 @@ MoveL / MoveC Action 的时长写在 goal 里；六个笛卡尔 `max_*` 省略�
 - 类型：Topic 订阅（读缓存）
 - 名称：`/robot_description`（latched / TRANSIENT_LOCAL）
 - 消息：`std_msgs/msg/String`
+
+#### `get_center_of_mass(*, frame_id="base_footprint", allow_missing_with_neutral=False) -> Optional[ComEstimate]`
+
+**功能：** 用已缓存的 `robot_description` 和 `/joint_states` 计算质心。
+
+**参数：**
+- `frame_id`: 质心表达坐标系，默认 `base_footprint`
+- `allow_missing_with_neutral`: 缺少关节时是否用中立位置补齐
+
+**返回：** 描述或关节状态尚未收到时返回 `None`。
+
+**Raises：**
+- `ComEstimatorError`: Pinocchio 不可用，或必需关节缺失
+
+### 底盘导航（Nav2）
+
+软依赖。`connect()` 时若已安装 `nav2_msgs` 且检测到 `controller_server`，则 `nav_enabled` 为真。`config.nav_enabled=True` 可强制启用，`False` 可关闭。
+
+目标时间戳使用 `Time(0)`，表示用最新 TF。墙钟时间戳在仿真 TF 下会让 Nav2 变换失败。
+
+#### `send_nav_goal(x, y, yaw, *, frame_id="map") -> None`
+
+**功能：** 向 Nav2 发送导航目标，立即返回。
+
+**参数：**
+- `x`, `y`: 目标位置，米，默认在 `map`
+- `yaw`: 绕 Z 的朝向，弧度
+- `frame_id`: 目标坐标系，默认 `map`
+
+**Raises：**
+- `RuntimeError`: Nav2 未启用，或 `nav2_msgs` 不可用
+
+#### `check_nav_arrived() -> Optional[bool]`
+
+**功能：** 非阻塞查询当前导航。
+
+**返回：**
+- `None`: 尚未发送，目标尚未被接受，或仍在导航
+- `True`: 到达
+- `False`: 被拒绝、失败或取消
+
+#### `wait_nav_arrived(timeout=60.0, poll_period=0.1, time_now_fn=None, sleep_fn=None) -> bool`
+
+**功能：** 阻塞等待导航结束。
+
+**参数：**
+- `timeout`: 最长等待秒数
+- `poll_period`: 轮询间隔秒数
+- `time_now_fn` / `sleep_fn`: 仿真时钟时替换默认的单调时钟和 `time.sleep`
+
+**返回：** 到达为 `True`，超时或失败为 `False`。
+
+#### `navigate_to_pose(x, y, yaw, *, frame_id="map", timeout=60.0, poll_period=0.1, time_now_fn=None, sleep_fn=None) -> bool`
+
+**功能：** `send_nav_goal` 之后调用 `wait_nav_arrived`。并行任务请分开调用这两个方法。
+
+**返回：** 到达为 `True`，超时或失败为 `False`。
 
 #### `has_robot_description() -> bool`
 
@@ -2890,6 +3077,8 @@ interface.send_fsm_command(FSM_OCS2)
 
 10. **控制器执行参数**：Topic 类命令的快慢不在消息里，而在控制器节点参数（`movel_duration`、`movej_duration`、`waist_lifting_duration` 等）。改完全局生效，详见 [控制器执行参数](#控制器执行参数)。MoveJ Action 省略 `max_velocity` / `max_acceleration` / `max_jerk` 时回退 `movej_max_*`（默认 2.0 / 4.0 / 20.0）；MoveL / MoveC Action 省略笛卡尔 `max_*` 时回退 `cartesian_defaults.*`。
 
+11. **升降腰**：升降、旋转、phi 和腰部位姿 Action 都要求 `waist_lifting_enabled` 为 `true`。参数缺失或为 `false` 时命令不发出。身体关节位置命令不受这个开关影响。详见 [升降腰判定](#升降腰判定)。
+
 ---
 
 ## 几何与四元数 (utils.quat_pose)
@@ -2912,12 +3101,6 @@ interface.send_fsm_command(FSM_OCS2)
 
 与 LeRobot 扁平 action/观测键相关的 `action_from_pose` / `obs_to_pose` 仍见 **`lerobot_robot_ros2.utils.pose_utils`**。
 
-
-### 腰部俯仰速度控制
-
-`send_waist_phi_velocity_scale(velocity_scale)` 发布俯仰速度比例；正值前倾，负值后仰，零值请求停止。非零命令会持续执行，停止发布不会自动停止控制器运动。
-
-腰部升降、旋转、俯仰速度话题在连接时按控制模式自动检测：识别到 WBC 统一关节话题时使用 `/ocs2_wbc_controller/` 前缀，否则使用 `/body_joint_controller/` 前缀；不跨模式回退。显式配置的话题优先保留。需要控制器提供相应能力。
 
 ### WBC 关节轨迹 Action
 

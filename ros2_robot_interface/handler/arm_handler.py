@@ -174,14 +174,6 @@ class ArmHandler:
         return self.latest_pose
     
     def send_target(self, pose: Pose) -> None:
-        """发送目标 pose（不带坐标系）
-        
-        Args:
-            pose: 目标 pose
-            
-        Raises:
-            ROS2NotConnectedError: 如果发布器未初始化
-        """
         if self.target_pub is None:
             raise ROS2NotConnectedError(f"{self.label} target publisher not initialized")
 
@@ -201,16 +193,6 @@ class ArmHandler:
         logger.debug(f"Published {self.label.lower()} target: {pose}")
     
     def send_target_stamped(self, frame_id: str | Pose | None = None, pose: Optional[Pose] = None) -> None:
-        """发送带坐标系的目标 pose
-        
-        Args:
-            frame_id: 坐标系 ID；也可省略，此时会回退到最近订阅到的 self.frame_id
-            pose: 目标 pose；也支持使用 send_target_stamped(pose) 的调用形式
-            
-        Raises:
-            ROS2NotConnectedError: 如果发布器未初始化
-            ValueError: 如果未提供可用的 frame_id，或未提供 pose
-        """
         if self.target_stamped_pub is None:
             raise ROS2NotConnectedError(f"{self.label} target stamped publisher not initialized")
 
@@ -266,17 +248,6 @@ class ArmHandler:
         dyaw: float = 0.0,
         frame_id: str = "",
     ) -> None:
-        """发送一次笛卡尔相对位移（米 / 弧度 RPY）并走 MoveL。
-
-        Args:
-            dx: 平移增量 X（米），表达在 ``frame_id`` 下。
-            dy: 平移增量 Y（米）。
-            dz: 平移增量 Z（米）。
-            droll: 滚转增量（弧度）。
-            dpitch: 俯仰增量（弧度）。
-            dyaw: 偏航增量（弧度）。
-            frame_id: 增量坐标系；空字符串表示控制器内部 base_frame。
-        """
         if self.relative_pub is None:
             raise ROS2NotConnectedError(f"{self.label} relative publisher not initialized")
 
@@ -311,22 +282,6 @@ class ArmHandler:
         linear: Tuple[float, float, float],
         angular: Tuple[float, float, float],
     ) -> None:
-        """发送连续笛卡尔速度流（OCS2 状态）。
-
-        控制器把速度按控制周期 ``dt`` 积分为目标位姿（latched 速度流）。
-        每条 Twist 被 latch 后持续积分，但 0.2s 内没有新的 Twist 消息会自动停止。
-        因此：
-          - 线速度单位为 m/s，角速度单位为 rad/s，表达在控制器 base_frame 下。
-          - 单次调用只维持约 0.2s；持续运动需要调用方以 ≥5Hz 循环发布。
-          - 显式停止可发布全零速度 (0,0,0) / (0,0,0)。
-
-        Args:
-            linear: 线速度 (vx, vy, vz)（m/s）。
-            angular: 角速度 (wx, wy, wz)（rad/s）。
-
-        Raises:
-            ROS2NotConnectedError: 如果发布器未初始化
-        """
         if self.twist_pub is None:
             raise ROS2NotConnectedError(f"{self.label} twist publisher not initialized")
 
@@ -378,11 +333,6 @@ class ArmHandler:
         return self.frame_id
     
     def query_fsm_command(self) -> Optional[int]:
-        """若构造时传入了 ``fsm_command_query``，返回当前记录的 FSM 命令值；否则为 ``None``。
-        
-        与 ``ROS2RobotInterface.get_fsm_command`` 使用同一套取值（1=HOME, 2=HOLD, 3=OCS2, 4=MOVEJ）。
-        查询失败时记录 debug 日志并返回 ``None``。
-        """
         if self._fsm_command_query is None:
             return None
         try:
@@ -392,18 +342,6 @@ class ArmHandler:
             return None
     
     def send_joint_positions(self, positions: List[float]) -> None:
-        """发送关节位置命令（MoveJ 模式）
-        
-        若构造时传入了 ``fsm_command_query`` 且当前已为 MOVEJ，则不再发送 HOLD/MOVEJ 切换命令，
-        以减少重复切换与 ``fsm_state_switch_settle_time`` 等待。
-        
-        Args:
-            positions: 目标关节位置列表
-            
-        Raises:
-            ROS2NotConnectedError: 如果发布器未初始化
-            ValueError: 如果初始化时未提供 FSM 命令回调函数
-        """
         if self.joint_controller_pub is None:
             raise ROS2NotConnectedError(
                 f"{self.label} joint controller publisher not initialized. "
@@ -434,15 +372,6 @@ class ArmHandler:
     
     def check_arrival(self, pose_threshold: float | None = None,
                      orient_threshold: float | None = None) -> Dict[str, Any]:
-        """检查手臂是否到达目标位置
-
-        Args:
-            pose_threshold: 位置距离阈值（米），如果为 None 则使用 config.pose_position_threshold
-            orient_threshold: 姿态角度阈值（度），如果为 None 则使用 config.pose_orientation_threshold
-
-        Returns:
-            包含到达状态、距离等信息的字典
-        """
         pose_threshold = pose_threshold if pose_threshold is not None else self.config.pose_position_threshold
         orient_threshold = orient_threshold if orient_threshold is not None else self.config.pose_orientation_threshold
         return check_pose_arrival(

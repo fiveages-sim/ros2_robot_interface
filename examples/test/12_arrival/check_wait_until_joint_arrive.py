@@ -3,8 +3,8 @@
 
 wait_until_joint_arrive() 行为:
     - 在关节空间对比当前关节位置与显式传入的目标位置列表。
-    - 所有指定组（left / right / body）的最大绝对误差 <= joint_tolerance 才算到达。
-    - 返回 arrived、elapsed、left_error_max_abs、right_error_max_abs、reason 等字段。
+    - 所有指定组（left / right / body / head）的最大绝对误差 <= joint_tolerance 才算到达。
+    - 返回 arrived、elapsed、*_error_max_abs、reason 等字段。
     - 注意：此接口需显式传目标（无内部缓存），与 check_arrive(part='left_arm')
       （基于笛卡尔位姿）不同。
 

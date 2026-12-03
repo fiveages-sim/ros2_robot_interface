@@ -1,16 +1,17 @@
 # ROS2 Robot Interface
 
+[中文](README_CN.md)
+
 A standalone Python package for communicating with ROS 2 robots through topics. This package is independent of LeRobot and can be used in any ROS 2 environment.
 
 ## Features
 
-- Subscribe to joint states from ROS 2 topics
-- Subscribe to end-effector pose information
-- Publish target end-effector poses
-- Parameterized MoveJ / MoveL / MoveC actions (vel/acc/jerk may be omitted; the C++ controller fills defaults)
-- Control gripper position
-- Thread-safe data access
-- Configurable timeouts and recovery mechanisms
+- Subscribe to joint states and end-effector poses
+- Publish target end-effector poses and joint commands
+- Parameterized MoveJ / MoveL / MoveC actions (velocity, acceleration, and jerk may be omitted; the controller fills defaults)
+- Control grippers and hands
+- Classify body, head, and arm joints from controller parameters
+- Thread-safe data access, with configurable timeouts
 
 ## Installation
 
@@ -62,17 +63,16 @@ target_pose.position.z = 0.3
 target_pose.orientation.w = 1.0
 interface.left_arm_handler.send_target(target_pose)
 
-# Control gripper
-interface.left_gripper_handler.send_joint_positions(0.5)  # 行程/开度目标值为 0.5（非“50%百分比”语义）
+# Control gripper. 0.5 is an opening target, not a 50% scale.
+interface.left_gripper_handler.send_joint_positions(0.5)
 
 # Disconnect
 interface.disconnect()
 ```
 
-## Center of Mass
+### Center of Mass
 
-`ROS2RobotInterface` can compute the robot center of mass from cached `/robot_description`
-and `/joint_states` when Pinocchio Python is available in the current environment.
+`ROS2RobotInterface` can compute the robot center of mass from cached `/robot_description` and `/joint_states` when Pinocchio Python is available in the current environment.
 
 ```python
 from ros2_robot_interface import ROS2RobotInterface, ROS2RobotInterfaceConfig
@@ -97,117 +97,120 @@ config = ROS2RobotInterfaceConfig(
     joint_states_topic="/joint_states",
     end_effector_pose_topic="/left_current_pose",
     end_effector_target_topic="/left_target",
-    
+
     # Joint names
     joint_names=["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"],
-    
+
     # Gripper configuration
     gripper_enabled=True,
     gripper_joint_name="gripper_joint",
     gripper_command_topic="gripper_joint/position_command",
     gripper_min_position=0.0,
     gripper_max_position=1.0,
-    
+
     # Control parameters
     control_type=ControlType.CARTESIAN_POSE,
-    
+
     # Safety limits
     max_linear_velocity=0.1,  # m/s
     max_angular_velocity=0.5,  # rad/s
-    
+
     # Timeout settings (0 = disabled)
     joint_state_timeout=0.0,  # seconds
     end_effector_pose_timeout=0.0,  # seconds
-    
+
     # ROS 2 namespace
     namespace=""
 )
 ```
 
+## Joint Classification
+
+`connect()` reads `body_joints`, `head_joints`, `left_joints`, and `right_joints` from the controller that owns that part. A non-empty list is exhaustive for that category: name matching does not add joints to it. A joint whose name still looks like the category, but is not in the list, is excluded. When the same joint appears in more than one list, the later list wins.
+
+List order is not message order. Message order is the relative order of those members in the controller parameter `joints`. Category-list entries that are not in `joints` are ignored.
+
+- WBC: the four lists and `joints` all come from `ocs2_wbc_controller`. `send_dual_arm_joint_positions()` publishes the full `joints` order to `/ocs2_wbc_controller/target_joint_position`. Joints named in the lists use the supplied targets; the rest hold their current angles. `send_body_joint_positions()` and `send_head_joint_positions()` still forward the caller array as-is. Its length must equal the number of that category's members in `joints`.
+- Standalone `body_joint_controller` / `head_joint_controller`: a non-empty list is that category. With no list, that controller's own `joints` parameter is the whole category.
+- When no lists are configured, joints are classified with the same name rule as the controller: a name starting with `body`, or equal to `lift_joint`, or starting with `leg_`, is body; a name starting with `head` is head; a `left_` / `right_` prefix selects the arm. At startup the controller also fills empty category lists with this rule.
+
+`get_joint_state(categorized=True)` and `check_arrive(part='body'|'head')` use the same members and the same order.
+
 ## API Reference
 
-详细的 API 参考文档请查看 [API_REFERENCE.md](API_REFERENCE.md)，其中包含：
+The detailed reference is in [API_REFERENCE.md](API_REFERENCE.md) (Chinese). It covers each part (arm, gripper, head, body), every function's behavior, arguments, and return value, plus examples and summary tables.
 
-- 每个部分（手臂、夹爪、头部、身体）的详细函数说明
-- 每个函数的功能、参数、返回值
-- 完整的使用示例
-- 各部分功能总结表
+### Quick Reference
 
-### 快速参考
+#### ROS2RobotInterface
 
-#### ROS2RobotInterface 主要方法
+**Connection and discovery**
 
-**连接与发现**
-- `connect()` / `disconnect()` - 连接 / 断开 ROS 2
-- `list_nodes()` - 查询当前运行的 ROS 2 节点列表
-- `get_joint_state(categorized=False)` - 获取关节状态
+- `connect()` / `disconnect()` — connect to or disconnect from ROS 2
+- `list_nodes()` — list running ROS 2 nodes
+- `get_joint_state(categorized=False)` — read joint state
 
-**FSM / Mode**
-- `send_fsm_command(command)` - 发送 FSM 状态切换命令
-- `send_mode_command(command)` - 向 `/mode_command` 发布 WBC / 底盘模式
-- `wait_until_mode_commands_applied(commands, ...)` - 对照 `/ocs2_wbc_controller/current_state` 确认一组 mode
+**FSM / mode**
 
-**六维力 / COMPLIANCE**
-- `get_original_wrench(side)` - 读取左右 FT 原始 wrench 缓存
-- `get_filtered_wrench(side)` - 读取左右 FT 滤波 wrench 缓存（通常 COMPLIANCE 下有数据）
-- `call_compliance_zero_wrench()` - 请求零力校准（不等待 `zero_cal_done`）
-- `enter_compliance()` - 进入 COMPLIANCE FSM（自动 HOLD 中转）
-- `set_compliance_force(task_selection, force_setpoint, force_xmax_lin=None, force_xmax_ang=None)` - 写入 6 维任务选择与目标力，可选平移/旋转最大位移软限 [m/rad]
+- `send_fsm_command(command)` — switch the FSM state
+- `send_mode_command(command)` — publish a WBC or base mode on `/mode_command`
+- `wait_until_mode_commands_applied(commands, ...)` — confirm a set of modes against `/ocs2_wbc_controller/current_state`
 
-**运动下发**
-- `send_coordinated_joint_positions(...)` - 一次性协调下发臂/躯干/头关节（默认隐式 MOVEJ）
-- `send_head_joint_positions(positions)` / `send_body_joint_positions(positions)` - 头部 / 身体关节
-- `send_dual_arm_target_stamped(left_pose, right_pose, frame_id)` - 双臂笛卡尔目标 pose
-- `execute_joint_trajectory_action(...)` / `execute_dual_arm_movej_action(...)` - 参数化 MoveJ Action；`max_velocity` / `max_acceleration` / `max_jerk` 可省略，由运控节点 `movej_max_*` 补齐（默认 2.0 / 4.0 / 20.0）
-- `execute_movel_action(...)` / `execute_movec_action_*` - 参数化 MoveL / MoveC Action；笛卡尔 `max_*` 可省略，回退 `cartesian_defaults.*`
+**Wrench / compliance**
 
-**到达检查**
-- `check_arrive(part, ...)` / `wait_until_arrive(...)` - 按 part 检查/等待（臂为笛卡尔位姿；头身为缓存关节目标）
-- `wait_until_joint_arrive(...)` - 按显式关节角目标等待（支持部分索引 / 角距离，适合 MoveJ）
+- `get_original_wrench(side)` — cached raw left or right FT wrench
+- `get_filtered_wrench(side)` — cached filtered FT wrench (usually available in COMPLIANCE)
+- `call_compliance_zero_wrench()` — request a zero-wrench calibration; does not wait for `zero_cal_done`
+- `enter_compliance()` — enter the COMPLIANCE FSM, passing through HOLD automatically
+- `set_compliance_force(task_selection, force_setpoint, force_xmax_lin=None, force_xmax_ang=None)` — write the 6-D task selection and force setpoint, with optional linear and angular soft limits in meters and radians
 
-#### 属性
+**Motion**
 
-- `is_connected` - 检查接口是否已连接
-- `left_arm_handler` - 左臂处理器（ArmHandler 实例）
-- `right_arm_handler` - 右臂处理器（ArmHandler 实例，双臂模式）
-- `left_gripper_handler` - 左夹爪处理器（GripperHandler 实例）
-- `right_gripper_handler` - 右夹爪处理器（GripperHandler 实例，双臂模式）
+- `send_coordinated_joint_positions(...)` — send arm, body, and head joints together (MOVEJ by default)
+- `send_head_joint_positions(positions)` / `send_body_joint_positions(positions)` — head or body joints
+- `send_dual_arm_target_stamped(left_pose, right_pose, frame_id)` — dual-arm Cartesian target
+- `execute_joint_trajectory_action(...)` / `execute_dual_arm_movej_action(...)` — parameterized MoveJ. Omitted `max_velocity`, `max_acceleration`, and `max_jerk` are filled from the controller `movej_max_*` parameters (defaults 2.0 / 4.0 / 20.0)
+- `execute_movel_action(...)` / `execute_movec_action_*` — parameterized MoveL / MoveC. Omitted Cartesian `max_*` values fall back to `cartesian_defaults.*`
 
-#### 各部分 Handler 方法
+**Arrival**
 
-**ArmHandler（手臂）：**
-- `get_pose()` - 获取当前 pose
-- `get_target_pose()` - 获取目标 pose
-- `send_target(pose)` - 发送目标 pose
-- `send_target_stamped(frame_id, pose)` / `send_target_stamped(pose)` - 发送带坐标系的目标 pose
-- `send_joint_positions(positions)` - 发送关节位置（MoveJ 模式）
-- `check_arrival(pose_threshold, orient_threshold)` - 检查到达状态
+- `check_arrive(part, ...)` / `wait_until_arrive(...)` — check or wait by part. Arms use Cartesian pose; head and body use the cached joint target
+- `wait_until_joint_arrive(...)` — wait for an explicit joint target (`left`, `right`, `body`, or `head`). Partial indexes and angular distance are supported, which fits MoveJ
 
-**GripperHandler（夹爪）：**
-- `send_joint_positions(position)` - 发送夹爪关节位置命令（位置控制方式）
-- `send_target_command(target_value)` - 发送夹爪开关控制命令（开关控制方式，0=关闭，1=打开）
-- `check_arrival(current_position, threshold)` - 检查到达状态
-- `get_target_position()` - 获取目标位置
+#### Properties
 
-**注意：** 控制器名称（`hand_controller` 或 `gripper_controller`）会在 `connect()` 时自动检测，无需手动配置。
+- `is_connected` — whether the interface is connected
+- `left_arm_handler` / `right_arm_handler` — `ArmHandler` instances. The right handler exists in dual-arm mode
+- `left_gripper_handler` / `right_gripper_handler` — `GripperHandler` instances. The right handler exists in dual-arm mode
 
-### 腰部 phi 速度控制
+#### Handler Methods
 
-`send_waist_phi_velocity_scale()` 向 `waist_phi_command_topic` 发布速度系数。非零值会持续驱动 body_joint3 phi 运动，发送 `0.0` 停止。
+**ArmHandler**
 
-```python
-robot.send_waist_phi_velocity_scale(0.3)
-robot.send_waist_phi_velocity_scale(0.0)
-```
+- `get_pose()` — current pose
+- `get_target_pose()` — target pose
+- `send_target(pose)` — send a target pose
+- `send_target_stamped(frame_id, pose)` / `send_target_stamped(pose)` — send a target pose with a frame
+- `send_joint_positions(positions)` — send joint positions in MoveJ
+- `check_arrival(pose_threshold, orient_threshold)` — check arrival
+
+**GripperHandler**
+
+- `send_joint_positions(position)` — position command
+- `send_target_command(target_value)` — open/close command (`0` closes, `1` opens)
+- `check_arrival(current_position, threshold)` — check arrival
+- `get_target_position()` — last target position
+
+`hand_controller` or `gripper_controller` is detected during `connect()`. It does not need to be configured by hand.
 
 ### ROS2RobotInterfaceConfig
 
-配置数据类，用于设置接口参数。
+Dataclass for the interface settings shown above.
 
 ### Exceptions
 
-- `ROS2NotConnectedError` - 当接口未连接时尝试使用接口
-- `ROS2AlreadyConnectedError` - 当接口已连接时尝试再次连接
+- `ROS2NotConnectedError` — a call was made while the interface is disconnected
+- `ROS2AlreadyConnectedError` — `connect()` was called while already connected
 
 ## Requirements
 
