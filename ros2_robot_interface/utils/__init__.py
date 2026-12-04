@@ -1,6 +1,9 @@
 """Utility modules for ROS2 Robot Interface."""
 
 from .discovery import (
+    GraphSnapshot,
+    create_temp_node,
+    destroy_temp_node,
     discover_robot_description_topics,
     discover_topics,
     discover_topics_with_types,
@@ -32,6 +35,9 @@ from .topic_namespace import (
 )
 
 __all__ = [
+    "GraphSnapshot",
+    "create_temp_node",
+    "destroy_temp_node",
     "discover_topics",
     "discover_topics_with_types",
     "discover_robot_description_topics",

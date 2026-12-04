@@ -1,11 +1,23 @@
 """Joint-name classification shared by state callbacks and WBC commands."""
 
 import logging
-from typing import Any, Dict, List, Optional, Sequence
+import threading
+import time
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 from ..constants import is_body_joint_name, is_head_joint_name
 from ..utils.discovery import list_node_parameters as _list_node_parameters
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+
 logger = logging.getLogger(__name__)
+
+# Process-level cache for controller joint lists. Reading them costs a service
+# round-trip per controller; repeated connects (robot switches, reconnects) reuse
+# the previous values for ``config.category_params_cache_ttl`` seconds.
+_PARAM_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_PARAM_CACHE_LOCK = threading.Lock()
 
 
 class JointCategoryMixin:
@@ -18,7 +30,21 @@ class JointCategoryMixin:
         ("right_joints", "right"),
     )
 
-    def _load_joint_category_config(self) -> None:
+    def _load_joint_category_config(
+        self,
+        *,
+        node: Optional["Node"] = None,
+        executor: Optional["SingleThreadedExecutor"] = None,
+        force_params: bool = False,
+    ) -> None:
+        """Read the controller joint lists that drive WBC category ordering.
+
+        ``node``/``executor`` let ``connect()`` reuse its single discovery node
+        instead of creating one temporary participant per controller. When the
+        controller services are not up yet this returns quickly and leaves the
+        name-based heuristics in place (they are refreshed on the next
+        ``connect()`` or explicit ``reload_joint_categories()``).
+        """
         self._joint_category_of = {}
         self._exhaustive_categories = set()
         self._controller_joint_order = []
@@ -29,16 +55,42 @@ class JointCategoryMixin:
         try:
             if self.is_wbc:
                 node_name = self.arm_controller or self.body_controller
-                self._absorb_joint_category_params(node_name, dedicated=None, record_command_order=True)
+                self._absorb_joint_category_params(
+                    node_name,
+                    dedicated=None,
+                    record_command_order=True,
+                    node=node,
+                    executor=executor,
+                    force_params=force_params,
+                )
             else:
                 body_node = self._controller_node_from_topic(self.config.body_joint_controller_topic)
                 head_node = self._controller_node_from_topic(self.config.head_joint_controller_topic)
-                self._absorb_joint_category_params(body_node, dedicated="body", record_command_order=False)
+                self._absorb_joint_category_params(
+                    body_node,
+                    dedicated="body",
+                    record_command_order=False,
+                    node=node,
+                    executor=executor,
+                    force_params=force_params,
+                )
                 if head_node and head_node != body_node:
-                    self._absorb_joint_category_params(head_node, dedicated="head", record_command_order=False)
+                    self._absorb_joint_category_params(
+                        head_node,
+                        dedicated="head",
+                        record_command_order=False,
+                        node=node,
+                        executor=executor,
+                    )
                 arm_node = self.arm_controller
                 if arm_node and arm_node not in {body_node, head_node}:
-                    self._absorb_joint_category_params(arm_node, dedicated=None, record_command_order=False)
+                    self._absorb_joint_category_params(
+                        arm_node,
+                        dedicated=None,
+                        record_command_order=False,
+                        node=node,
+                        executor=executor,
+                    )
         except Exception as exc:
             logger.warning("Failed to load joint category lists: %s", exc)
             return
@@ -54,6 +106,45 @@ class JointCategoryMixin:
                 "Loaded exhaustive joint categories %s",
                 ", ".join(sorted(self._exhaustive_categories)),
             )
+        # Release callers waiting in ensure_joint_categories() (async mode).
+        event = getattr(self, "_category_params_event", None)
+        if event is not None:
+            event.set()
+
+    # -- asynchronous / cached controller parameters -----------------------
+    def _start_async_category_params(self) -> None:
+        """Read controller joint lists in the background after connect()."""
+        thread = getattr(self, "_category_params_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+        event = getattr(self, "_category_params_event", None)
+        if event is None:
+            return
+        event.clear()
+
+        def _run() -> None:
+            try:
+                self._load_joint_category_config()
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("Async controller parameter read failed: %s", exc)
+            finally:
+                event.set()
+
+        self._category_params_thread = threading.Thread(
+            target=_run,
+            name="ros2-interface-category-params",
+            daemon=True,
+        )
+        self._category_params_thread.start()
+
+    def ensure_joint_categories(self, timeout: float = 2.0) -> bool:
+        """Block until controller joint lists are available (async mode only)."""
+        event = getattr(self, "_category_params_event", None)
+        if event is None or event.is_set():
+            return True
+        if not self.is_connected:
+            return False
+        return bool(event.wait(timeout))
 
     def _absorb_joint_category_params(
         self,
@@ -61,24 +152,59 @@ class JointCategoryMixin:
         *,
         dedicated: Optional[str],
         record_command_order: bool,
+        node: Optional["Node"] = None,
+        executor: Optional["SingleThreadedExecutor"] = None,
+        force_params: bool = False,
     ) -> None:
         if not node_name:
             return
-        values = self._read_controller_parameters(node_name)
+        values = self._read_controller_parameters(
+            node_name, node=node, executor=executor, force=force_params
+        )
         self._absorb_joint_category_values(
             values,
             dedicated=dedicated,
             record_command_order=record_command_order,
         )
 
-    def _read_controller_parameters(self, node_name: str) -> Dict[str, Any]:
-        # Temp node spins the parameter calls. The interface node executor is not running yet.
+    def _read_controller_parameters(
+        self,
+        node_name: str,
+        *,
+        node: Optional["Node"] = None,
+        executor: Optional["SingleThreadedExecutor"] = None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        ttl = float(getattr(self.config, "category_params_cache_ttl", 0.0) or 0.0)
+        if not force and ttl > 0.0:
+            with _PARAM_CACHE_LOCK:
+                cached = _PARAM_CACHE.get(node_name)
+            if cached is not None and (time.monotonic() - cached[0]) <= ttl:
+                logger.debug("Using cached controller parameters for %s", node_name)
+                return dict(cached[1])
+
+        # Reuse the interface node when available (its executor is already
+        # spinning); otherwise list_node_parameters() creates a temp node.
+        if node is None:
+            node = getattr(self, "robot_node", None)
         try:
-            params = _list_node_parameters(node_name)
+            params = _list_node_parameters(node_name, node=node, executor=executor)
         except Exception as exc:
             logger.warning("Failed to read parameters from %s: %s", node_name, exc)
             return {}
-        return {item["name"]: item.get("value") for item in params}
+        values = {item["name"]: item.get("value") for item in params}
+        if ttl > 0.0 and values:
+            with _PARAM_CACHE_LOCK:
+                _PARAM_CACHE[node_name] = (time.monotonic(), dict(values))
+        return values
+
+    def reload_joint_categories(self, *, force: bool = True) -> None:
+        """Re-read controller joint lists at runtime (e.g. after a controller restart)."""
+        if force:
+            with _PARAM_CACHE_LOCK:
+                _PARAM_CACHE.clear()
+        self._load_joint_category_config(force_params=force)
+
 
     def _absorb_joint_category_values(
         self,
@@ -297,3 +423,8 @@ class JointCategoryMixin:
         self._reorder_listed_categories(categories)
         return categories
 
+
+def clear_parameter_cache() -> None:
+    """Clear the process-level controller-parameter cache (tests/diagnostics)."""
+    with _PARAM_CACHE_LOCK:
+        _PARAM_CACHE.clear()

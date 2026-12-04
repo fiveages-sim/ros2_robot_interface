@@ -49,6 +49,7 @@ class JointCommandMixin:
         include_body: bool,
         include_head: bool,
     ) -> List[float]:
+        self.ensure_joint_categories()
         slots = [(name, self._limb_slot(name)) for name in self._controller_joint_order]
         groups: Dict[str, List[str]] = {"left": [], "right": [], "body": [], "head": []}
         for name, slot in slots:
@@ -151,6 +152,9 @@ class JointCommandMixin:
             raise ValueError("Both left_arm_positions and right_arm_positions must not be empty")
 
         self.auto_switch_fsm_for_control("arm_joint")
+        # In async-parameter mode make sure controller joint lists are loaded
+        # before deciding between controller-order and name-based assembly.
+        self.ensure_joint_categories()
 
         unified_topic = self.config.unified_arm_joint_controller_topic
         is_wbc_controller = unified_topic and "ocs2_wbc_controller" in unified_topic

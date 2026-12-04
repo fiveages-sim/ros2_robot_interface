@@ -192,6 +192,28 @@ class ROS2RobotInterfaceConfig:
     # 设置为 0 表示禁用超时检查（适用于 ROS2 节点可能重启的场景）
     joint_state_timeout: float = 0.0  # 【可选】关节状态超时时间（单位：秒）
     end_effector_pose_timeout: float = 0.0  # 【可选】末端执行器位姿超时时间（单位：秒）
+
+    # ============================================================================
+    # 启动/发现耗时（可选，手动配置）
+    # ============================================================================
+    # connect() 只用一次图快照做自动发现：先等 discovery_settle 秒让图稳定，
+    # 同时最多等 discovery_timeout 秒直到 joint_states 出现（栈刚启动时有用）。
+    # 栈已就绪时通常 <100ms 返回；空图/无关图最多多等 discovery_timeout。
+    discovery_settle: float = 0.05  # 【可选】图快照 settle 窗口（秒）
+    discovery_timeout: float = 1.0  # 【可选】等待必需话题（joint_states）的上限（秒）
+    # connect() 返回前等待首帧 joint_states / robot_description 的时间；
+    # 0 表示立即返回（调用方自行轮询）。默认 0.2s 兼顾兼容性与速度。
+    connect_ready_timeout: float = 0.2  # 【可选】connect() 就绪等待（秒）
+    # 调用方（如 ros2-viser）已经用 utils.discovery.GraphSnapshot 取过的图快照；
+    # 传入后 connect() 跳过重复的图发现，直接用这份列表做自动检测/订阅。
+    prefetched_topics: list[str] | None = None  # 【内部】预取的 topic 名列表
+    prefetched_actions: list[str] | None = None  # 【内部】预取的 action 名列表
+    # 控制器参数（joints/head_joints/... 名单）读取方式：
+    # True=connect() 内同步读取（WBC 命令顺序最稳）；False=后台异步读取，
+    # 首次发送依赖顺序的命令前由 ensure_joint_categories() 等待。
+    sync_controller_params: bool = True  # 【可选】同步读取控制器参数
+    # 同一控制器参数的进程级缓存时间；0 表示不缓存。
+    category_params_cache_ttl: float = 30.0  # 【可选】参数缓存 TTL（秒）
     
     # ============================================================================
     # 状态机切换（可选，手动配置）

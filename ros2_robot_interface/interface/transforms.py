@@ -17,9 +17,29 @@ logger = logging.getLogger(__name__)
 class TransformMixin:
     """TF lookup, pose transforms, and simulator clock-reset handling."""
 
-    def _note_tf_message(self) -> None:
+    def _note_tf_message(self, child_frame_id: Optional[str] = None) -> None:
         """Record that a TF message arrived (used as a liveness signal)."""
-        self.tf_last_msg_time = time.time()
+        now = time.time()
+        self.tf_last_msg_time = now
+        if child_frame_id:
+            frame_times = getattr(self, "tf_frame_last_time", None)
+            if frame_times is None:
+                frame_times = self.tf_frame_last_time = {}
+            frame_times[str(child_frame_id)] = now
+
+    def get_last_tf_time(self, frames: Optional[Any] = None) -> float:
+        """Wall-clock time of the newest TF message for ``frames`` (or any frame).
+
+        Passing the robot's link names scopes liveness to that robot so a shared
+        ``/tf`` topic with other robots cannot keep a stopped robot "alive".
+        """
+        frame_times = getattr(self, "tf_frame_last_time", None) or {}
+        if frames:
+            latest = 0.0
+            for frame in frames:
+                latest = max(latest, float(frame_times.get(str(frame), 0.0) or 0.0))
+            return latest
+        return float(getattr(self, "tf_last_msg_time", 0.0) or 0.0)
 
     def _watch_clock_regression(self, msg: Any) -> None:
         """Rebuild the TF buffer when the time base jumps backwards.

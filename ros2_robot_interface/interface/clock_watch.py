@@ -37,7 +37,13 @@ class _ClockWatchTfBuffer(tf2_ros.Buffer):
         self._note_stamp(getattr(getattr(transform, "header", None), "stamp", None))
         if self._on_transform is not None:
             try:
-                self._on_transform()
+                self._on_transform(getattr(transform, "child_frame_id", None))
+            except TypeError:
+                # Backwards-compatible callback without the frame argument.
+                try:
+                    self._on_transform()
+                except Exception:  # pragma: no cover
+                    pass
             except Exception:  # pragma: no cover - callback must never break TF
                 pass
         super().set_transform(transform, authority)

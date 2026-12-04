@@ -174,6 +174,13 @@ class ROS2RobotInterface(
         self._com_estimator: Optional["ComEstimator"] = None
         self._com_estimator_urdf: Optional[str] = None
         self._connected = False
+        # Set on the first joint-state / robot-description message; connect()
+        # optionally waits on it instead of a fixed sleep.
+        self._ready_event = threading.Event()
+        # Async controller-parameter read state (sync_controller_params=False).
+        self._category_params_event = threading.Event()
+        self._category_params_event.set()
+        self._category_params_thread: threading.Thread | None = None
         
         self.last_joint_state_time = 0.0
         
@@ -198,6 +205,10 @@ class ROS2RobotInterface(
         self._tf_reset_count: int = 0
         # Wall-clock time of the last TF message received (liveness signal).
         self.tf_last_msg_time: float = 0.0
+        # Per child-frame wall-clock times: shared /tf graphs (multiple robots in
+        # the root namespace) must not make one robot look alive because another
+        # robot keeps publishing transforms.
+        self.tf_frame_last_time: Dict[str, float] = {}
         
         # Arm handlers
         self.left_arm_handler: Optional[ArmHandler] = None
@@ -267,8 +278,10 @@ class ROS2RobotInterface(
         return ""
 
     def _graph_node(self) -> Node | None:
-        # None asks discovery to create a temporary node.
-        return self.robot_node if self.is_connected else None
+        # None asks discovery to create a temporary node. The interface node is
+        # reused as soon as it exists (even before _connected flips True), so
+        # connect()/nav2 detection does not create extra DDS participants.
+        return self.robot_node
 
     def list_nodes(self, include_hidden_nodes: bool = False) -> List[Dict[str, str]]:
         return _list_nodes(node=self._graph_node(), include_hidden_nodes=include_hidden_nodes)
@@ -316,6 +329,7 @@ class ROS2RobotInterface(
         try:
             self.latest_robot_description = msg.data
             self._robot_description_received = True
+            self._ready_event.set()
             logger.debug(f"Robot description received (length: {len(msg.data) if msg.data else 0})")
         except Exception as e:
             logger.error(f"Error in robot description callback: {e}", exc_info=True)
@@ -434,6 +448,7 @@ class ROS2RobotInterface(
         }
         self.last_joint_state_time = current_time
         self._had_joint_state = True
+        self._ready_event.set()
 
         # Simulator restarts reset sim time; tf2 would then reject every TF
         # message as "from the past" and spam TF_OLD_DATA. Rebuild on a jump.

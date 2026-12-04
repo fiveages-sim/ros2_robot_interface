@@ -1,6 +1,7 @@
 """ROS graph discovery, topic wiring, and teardown."""
 
 import logging
+import os
 import threading
 import time
 from typing import List, NamedTuple, Optional
@@ -18,9 +19,14 @@ import tf2_ros
 from arms_ros2_control_msgs.action import ExecuteLinear, JointTrajectory as JointTrajectoryAction, MovecUseIK, WaistLiftingPose
 from arms_ros2_control_msgs.msg import WbcCapability, WbcCurrentState
 from arms_ros2_control_msgs.srv import ExecutePath
-from ..utils.exceptions import ROS2AlreadyConnectedError
+from ..utils.exceptions import ROS2AlreadyConnectedError, ROS2NotConnectedError
 from ..handler import ArmHandler, ArmType, GripperHandler, GripperType, HandTactileHandler, HandType
-from ..utils.discovery import discover_topics as _discover_topics, discover_actions as _discover_actions
+from ..utils.discovery import (
+    create_temp_node as _create_temp_node,
+    destroy_temp_node as _destroy_temp_node,
+    discover_actions as _discover_actions,
+    discover_topics as _discover_topics,
+)
 from ..utils.topic_namespace import apply_prefix_to_config_paths, relativize_config_topics_for_namespace, resolve_core_topic, resolve_scoped_or_global, robot_description_topic_for_prefix, scope_names, to_node_relative_topic
 from ..utils.rclpy_context import ensure_rclpy_context
 from .auto_detect import detect_configuration
@@ -49,17 +55,67 @@ class ConnectionMixin:
         self._wbc_has_head_joint_topic = result.wbc_has_head_joint_topic
         return result.is_dual_arm
 
-    def connect(self) -> None:
-        """Connect to ROS 2 and create subscriptions/publishers."""
+    def connect(self, *, wait_ready_timeout: Optional[float] = None) -> None:
+        """Connect to ROS 2 and create subscriptions/publishers.
+
+        The interface node is the **only** DDS participant this method creates:
+        it is created first, then used (through a temporary executor) for the
+        bounded graph snapshot and the controller-parameter read. No temporary
+        discovery node is created or destroyed.
+
+        ``config.discovery_settle`` / ``config.discovery_timeout`` bound the
+        graph snapshot (skipped entirely when ``config.prefetched_topics`` /
+        ``prefetched_actions`` were supplied by a caller such as ros2-viser).
+        ``wait_ready_timeout`` (default ``config.connect_ready_timeout``)
+        optionally waits for the first ``/joint_states`` or
+        ``/robot_description`` message. When
+        ``config.sync_controller_params`` is False the parameter read happens
+        in the background after the executor starts.
+        """
         if self.is_connected:
             raise ROS2AlreadyConnectedError("ROS2RobotInterface already connected")
 
+        self._ready_event.clear()
+        startup_begin = time.perf_counter()
+        discovery_seconds = None
+        params_seconds = None
+        boot_executor: Optional[SingleThreadedExecutor] = None
         try:
             ensure_rclpy_context()
-            is_dual_arm_detected, topic_prefix, topic_names_full = self._discover_and_configure()
-            self._load_joint_category_config()
-            core = self._resolve_core_topics(topic_prefix, topic_names_full)
-            self._create_interface_node(core, is_dual_arm_detected)
+            node_namespace = self.config.namespace if self.config.namespace else ""
+            self._create_interface_node(node_namespace)
+
+            # The interface node doubles as the discovery node: spin it with a
+            # throw-away executor while settling the graph and reading params.
+            boot_executor = SingleThreadedExecutor()
+            boot_executor.add_node(self.robot_node)
+            try:
+                discovery_begin = time.perf_counter()
+                is_dual_arm_detected, topic_prefix, topic_names_full = (
+                    self._discover_and_configure(
+                        node=self.robot_node, executor=boot_executor
+                    )
+                )
+                discovery_seconds = time.perf_counter() - discovery_begin
+                if self.config.sync_controller_params:
+                    params_begin = time.perf_counter()
+                    self._load_joint_category_config(
+                        node=self.robot_node, executor=boot_executor
+                    )
+                    params_seconds = time.perf_counter() - params_begin
+                core = self._resolve_core_topics(topic_prefix, topic_names_full)
+            finally:
+                if boot_executor is not None:
+                    try:
+                        boot_executor.remove_node(self.robot_node)
+                    except Exception as exc:  # pragma: no cover - rclpy internal
+                        logger.debug("Boot executor remove_node failed: %s", exc)
+                    boot_executor.shutdown()
+                    boot_executor = None
+
+            logger.info(
+                f"{'DUAL-ARM' if is_dual_arm_detected else 'SINGLE-ARM'} MODE DETECTED"
+            )
             self._subscribe_core(core)
             self._create_body_head_io()
             self._create_action_clients()
@@ -67,16 +123,49 @@ class ConnectionMixin:
             self._create_handlers(is_dual_arm_detected, topic_prefix, topic_names_full, core)
             self._create_joint_publishers()
             self._start_executor()
+            if not self.config.sync_controller_params:
+                self._start_async_category_params()
             self._try_init_nav2()
-            time.sleep(1.0)
             self._connected = True
+            timeout = (
+                self.config.connect_ready_timeout
+                if wait_ready_timeout is None
+                else float(wait_ready_timeout)
+            )
+            if timeout > 0.0 and not self._ready_event.wait(timeout):
+                logger.debug(
+                    "connect(): no /joint_states or /robot_description within %.2fs; "
+                    "returning anyway",
+                    timeout,
+                )
+            if os.environ.get("ROS2_INTERFACE_STARTUP_LOG"):
+                logger.info(
+                    "[startup] connect() total=%.3fs discovery=%s params=%s "
+                    "participants=1 ready_timeout=%.2fs",
+                    time.perf_counter() - startup_begin,
+                    "n/a" if discovery_seconds is None else f"{discovery_seconds:.3f}s",
+                    "async" if not self.config.sync_controller_params
+                    else ("n/a" if params_seconds is None else f"{params_seconds:.3f}s"),
+                    timeout,
+                )
             logger.info("Connected to ROS 2 robot interface")
         except Exception as e:
             logger.error(f"Failed to connect to ROS 2 robot interface: {e}")
+            if boot_executor is not None:
+                try:
+                    boot_executor.shutdown()
+                except Exception:
+                    pass
             self.disconnect()
             raise
 
-    def _discover_and_configure(self) -> tuple[bool, str, list[str]]:
+    def _discover_and_configure(
+        self,
+        *,
+        node: Optional[Node] = None,
+        executor: Optional[SingleThreadedExecutor] = None,
+        use_prefetched: bool = True,
+    ) -> tuple[bool, str, list[str]]:
         # Re-discover an automatically selected address on reconnect, while
         # preserving an address explicitly changed by the caller.
         previous_auto = getattr(self, "_auto_joint_trajectory_action_name", None)
@@ -95,12 +184,32 @@ class ConnectionMixin:
         topic_names_full: list[str] = []
         action_names_full: list[str] = []
         try:
-            topic_names_full = _discover_topics()
-            try:
-                action_names_full = _discover_actions()
-            except Exception as action_exc:
-                logger.warning(f"Failed to discover actions: {action_exc}")
-                action_names_full = []
+            prefetched_topics = self.config.prefetched_topics if use_prefetched else None
+            prefetched_actions = self.config.prefetched_actions if use_prefetched else None
+            if prefetched_topics is not None:
+                topic_names_full = list(prefetched_topics)
+            else:
+                required = self._discovery_required_topics()
+                topic_names_full = _discover_topics(
+                    settle_s=self.config.discovery_settle,
+                    deadline_s=self.config.discovery_timeout,
+                    required=required,
+                    node=node,
+                    executor=executor,
+                )
+            if prefetched_actions is not None:
+                action_names_full = list(prefetched_actions)
+            else:
+                try:
+                    action_names_full = _discover_actions(
+                        settle_s=self.config.discovery_settle,
+                        deadline_s=self.config.discovery_timeout,
+                        node=node,
+                        executor=executor,
+                    )
+                except Exception as action_exc:
+                    logger.warning(f"Failed to discover actions: {action_exc}")
+                    action_names_full = []
             detect_topics = scope_names(topic_names_full, topic_prefix)
             detect_actions = scope_names(action_names_full, topic_prefix)
             if topic_prefix:
@@ -125,6 +234,50 @@ class ConnectionMixin:
             logger.warning(f"Failed to auto-detect configuration: {e}")
             is_dual_arm_detected = False
         return is_dual_arm_detected, topic_prefix, topic_names_full
+
+    def _discovery_required_topics(self) -> tuple[str, ...]:
+        """Topics that should exist before a connect() snapshot is considered ready.
+
+        Only the joint-state topic is required: it is the interface's primary
+        data source and every supported robot stack publishes it. The match is
+        suffix-based, so ``/joint_states`` also accepts ``/{ns}/joint_states``.
+        """
+        joint_states = self.config.joint_states_topic or "/joint_states"
+        if not joint_states.startswith("/"):
+            joint_states = "/" + joint_states
+        return (joint_states,)
+
+    def refresh_detection(self) -> dict:
+        """Re-run auto-detection against the live graph without reconnecting.
+
+        Useful when the controller stack came up after the interface (the
+        connect-time snapshot then misses WBC/action topics). Subscriptions are
+        not rewired — callers should reconnect for that — but the detected
+        mode flags, topic/action names and controller joint lists are refreshed.
+
+        Returns a small summary dict (``is_wbc``, ``is_dual_arm``,
+        ``topic_count``, ``action_count``).
+        """
+        if self.robot_node is None:
+            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
+        try:
+            is_dual, _prefix, topics = self._discover_and_configure(
+                node=self.robot_node, use_prefetched=False
+            )
+        except Exception as exc:
+            logger.warning("refresh_detection() discovery failed: %s", exc)
+            return {}
+        self._load_joint_category_config(force_params=True)
+        summary = {
+            "is_wbc": bool(self.is_wbc),
+            "is_dual_arm": bool(is_dual),
+            "topic_count": len(topics),
+        }
+        logger.info(
+            "refresh_detection(): is_wbc=%s is_dual_arm=%s topics=%d",
+            summary["is_wbc"], summary["is_dual_arm"], summary["topic_count"],
+        )
+        return summary
 
     def _resolve_core_topics(self, topic_prefix: str, topic_names_full: list[str]) -> _CoreTopics:
         # When the interface lives in a robot namespace (multi-robot TF remap),
@@ -178,13 +331,18 @@ class ConnectionMixin:
             robot_description_topic=robot_description_topic,
         )
 
-    def _create_interface_node(self, core: _CoreTopics, is_dual_arm_detected: bool) -> None:
-        node_namespace = core.node_namespace
-        logger.info(f"{'DUAL-ARM' if is_dual_arm_detected else 'SINGLE-ARM'} MODE DETECTED")
+    def _create_interface_node(self, node_namespace: str) -> None:
+        """Create the interface node (the only DDS participant connect() owns).
 
+        The name is resolved from config before auto-detection, so a dual-arm
+        topology detected later cannot rename the node. Explicit
+        ``config.node_name`` always wins; otherwise an explicitly configured
+        right-arm endpoint keeps the historical ``_dual_arm`` suffix and
+        everything else uses the neutral name.
+        """
         if self.config.node_name:
             node_name = self.config.node_name
-        elif is_dual_arm_detected:
+        elif self.config.right_end_effector_pose_topic is not None:
             node_name = "ros2_robot_interface_dual_arm"
         else:
             node_name = "ros2_robot_interface"
@@ -793,6 +951,10 @@ class ConnectionMixin:
     def _disconnect_resources(self) -> None:
         """Release nodes, executors, subscriptions, publishers and handlers."""
         self._connected = False
+        # Unblock any caller waiting for async controller parameters.
+        event = getattr(self, "_category_params_event", None)
+        if event is not None:
+            event.set()
 
         # Stop the spin thread before touching any entity: destroying subscriptions
         # or the node while the executor iterates its wait set raises from inside

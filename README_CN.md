@@ -18,9 +18,10 @@
 ### 从源码安装（开发）
 
 ```bash
-conda activate lerobot_ros2
+# Activate the workspace environment created by ./init.sh env
+# (conda name / venv comes from the workspace .fa-env.toml)
 cd ~/libraries/ros2_robot_interface/
-pip install -e .
+pip install -e .   # this directory has pyproject.toml; run after ROS env is sourced
 ```
 
 ## 使用

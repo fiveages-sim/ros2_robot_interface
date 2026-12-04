@@ -46,3 +46,8 @@ record/joint_records/
 
 # Cartesian trajectory comparison recordings (笛卡尔轨迹对比录制数据)
 examples/test/15_cart_trajectory_compare/record_data/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/

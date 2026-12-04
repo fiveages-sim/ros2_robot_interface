@@ -1,57 +1,14 @@
 # ROS2 Robot Interface API 参考文档
 
+> **机器生成索引**：每个公开类/方法的签名、默认值、config 字段与常量由
+> `ros2_robot_interface/scripts/gen_api_index.py` 从 AST 生成到
+> [`API_INDEX.generated.md`](API_INDEX.generated.md)；文档漂移会被
+> `tests/test_api_index.py` / `tests/test_docs_contract.py` 拦住。本文件保留语义、原理与示例。
+
+
 本文档详细说明每个机器人部分（part）可用的函数及其功能。文档按部分分类，每个部分内按功能（发送命令、获取状态、检查到达）组织。
 
 每个公开方法都有 **原理** 字段，说明底层用的是 Topic、Action、Service、参数服务、TF，还是本地计算（以及它依赖哪条订阅缓存）。名称带 WBC / split 两种写法时，以 `connect()` 自动检测或 `ROS2RobotInterfaceConfig` 里显式配置的为准。
-
-## 目录
-
-- [手臂控制 (Arm Handler)](#手臂控制-arm-handler)
-  - [发送命令](#发送命令-1)
-  - [获取状态](#获取状态-1)
-  - [检查到达](#检查到达-1)
-  - [双臂协调控制](#双臂协调控制-1)
-  - [笛卡尔 Action（MoveL / MoveC）](#笛卡尔-actionmovel--movec)
-  - [关节轨迹 Action（MoveJ）](#关节轨迹-actionmovej)
-- [夹爪控制 (Gripper Handler)](#夹爪控制-gripper-handler)
-  - [发送命令](#发送命令-2)
-  - [获取状态](#获取状态-2)
-  - [检查到达](#检查到达-2)
-- [头部控制](#头部控制)
-  - [发送命令](#发送命令-3)
-  - [获取状态](#获取状态-3)
-  - [检查到达](#检查到达-3)
-- [身体控制](#身体控制)
-  - [发送命令](#发送命令-4)
-  - [升降腰判定](#升降腰判定)
-  - [腰部位姿 Action](#腰部位姿-action)
-  - [获取状态](#获取状态-4)
-  - [检查到达](#检查到达-4)
-- [统一接口方法](#统一接口方法)
-  - [FSM状态切换](#fsm状态切换)
-  - [六维力与 COMPLIANCE 力控](#六维力与-compliance-力控)
-  - [FSM状态查询](#fsm状态查询)
-  - [模式命令与 WBC 状态确认](#模式命令与-wbc-状态确认)
-  - [协调关节下发](#协调关节下发)
-  - [关节状态获取](#关节状态获取)
-  - [手部关节控制](#手部关节控制)
-  - [灵巧手触觉读取](#灵巧手触觉读取)
-  - [末端执行器位姿获取](#末端执行器位姿获取)
-  - [双臂路径与轨迹执行](#双臂路径与轨迹执行)
-  - [统一到达检查](#统一到达检查)
-  - [等待到达](#等待到达)
-  - [坐标转换](#坐标转换)
-  - [系统信息查询](#系统信息查询)
-  - [控制器节点名](#控制器节点名)
-  - [控制器执行参数](#控制器执行参数)
-  - [笛卡尔速度](#笛卡尔速度)
-  - [机器人描述与参数查询](#机器人描述与参数查询)
-- [常量 (Constants)](#常量-constants)
-- [几何与四元数 (utils.quat_pose)](#几何与四元数-utilsquat_pose)
-- [快速参考表](#快速参考表)
-- [注意事项](#注意事项)
-
----
 
 ## 手臂控制 (Arm Handler)
 
@@ -390,6 +347,7 @@ else:
     "distance": float,
     "position_distance": float,
     "orientation_distance": float,
+    "orientation_angle_deg": float,
     "status_message": str,
 }
 ```
@@ -1231,7 +1189,7 @@ if categorized_state:
 
 ### 检查到达
 
-#### `check_arrive(part='head', position_threshold: Optional[float] = None) -> Dict[str, Any]`
+#### `check_arrive(part: Optional[str] = None, position_threshold: Optional[float] = None) -> Optional[Dict[str, Any]]`
 
 **功能：** 检查头部是否到达目标位置
 
@@ -1679,7 +1637,7 @@ interface.send_waist_phi_velocity_scale(0.0)
 
 ### 检查到达
 
-#### `check_arrive(part='body', position_threshold: Optional[float] = None) -> Dict[str, Any]`
+#### `check_arrive(part: Optional[str] = None, position_threshold: Optional[float] = None) -> Optional[Dict[str, Any]]`
 
 **功能：** 检查身体是否到达目标位置
 
@@ -1741,7 +1699,7 @@ if result['arrived']:
 
 **返回值：** `geometry_msgs.msg.Pose` 或 `None`（尚未收到消息时）
 
-#### `check_arrive(part='body_pose', arm_pose_threshold=None, arm_orient_threshold=None) -> Dict[str, Any]`
+#### `check_arrive(part: Optional[str] = None, position_threshold: Optional[float] = None, *, arm_pose_threshold=None, arm_orient_threshold=None) -> Optional[Dict[str, Any]]`
 
 **功能：** 检查 body 笛卡尔位姿是否到达目标（位置欧氏距离 + 姿态角度双阈值，与手臂一致）
 
@@ -1788,6 +1746,56 @@ wait_result = interface.wait_until_arrive(
 ## 统一接口方法
 
 这些方法通过 `ROS2RobotInterface` 直接访问，可以操作多个部分。
+
+---
+
+### 连接与启动
+
+#### `connect(*, wait_ready_timeout: Optional[float] = None) -> None`
+
+**功能：** 建立 ROS 2 连接：初始化 rclpy、做一次 ROS 图快照做自动发现、读取控制器参数、创建订阅/发布/ActionClient/TF 监听并启动后台 spin 线程。
+
+**原理：**
+- 类型：ROS 图查询 + 节点/订阅/发布器创建（不是 topic/action/service 调用）
+- **单发现节点**：`connect()` 只创建一个临时节点（1 个 DDS participant）完成 topic/action 发现和控制器参数读取，随后销毁；正式接口节点在自动发现之后才创建。全程 2 个 participant。
+- **有界快照**：图快照先 settle `config.discovery_settle`（默认 0.05s），同时最多等待 `config.discovery_timeout`（默认 1.0s）直到 `joint_states` 出现（栈刚启动时有用）。不会再有 0.5s + 多次轮询的固定等待。
+- **不再固定 sleep 1s**：`connect()` 返回前最多等待首帧 `/joint_states` 或 `/robot_description`（`config.connect_ready_timeout`，默认 0.2s），两者任意一个到达即提前返回。
+- 栈已就绪时通常 **0.2–0.6s** 返回；栈未启动/无关图最多约 `discovery_timeout + connect_ready_timeout`。
+
+**参数：**
+- `wait_ready_timeout`：可选，覆盖 `config.connect_ready_timeout`。`0` 表示立即返回（由调用方自行轮询 `get_joint_state()` / `has_robot_description()`）；`>0` 表示最多等待首帧数据的秒数。
+
+**相关配置（`ROS2RobotInterfaceConfig`）：**
+- `discovery_settle`（默认 `0.05`）：图快照 settle 窗口
+- `discovery_timeout`（默认 `1.0`）：等待必需话题（`joint_states`）的上限
+- `connect_ready_timeout`（默认 `0.2`）：`connect()` 返回前的首帧等待
+- `prefetched_topics` / `prefetched_actions`（默认 `None`）：调用方（如 ros2-viser
+  的 `GraphSnapshot`）已取过的图快照；传入后 `connect()` 不再重复图发现
+- `sync_controller_params`（默认 `True`）：`False` 时控制器参数在后台读取，
+  依赖顺序的关节命令会先调用 `ensure_joint_categories()`
+- `category_params_cache_ttl`（默认 `30.0` 秒）：控制器参数进程级缓存时间，`0` 关闭
+
+**运行时刷新：**
+- `refresh_detection()`：不重连、用当前节点重新做一次图发现（控制器晚于接口启动时用）。
+- `reload_joint_categories(force=True)`：重新读取控制器关节名单。
+- `ensure_joint_categories(timeout=2.0)`：异步参数模式下等待名单就绪。
+
+**节点命名变化（P1）：** 默认节点名统一为 `ros2_robot_interface`；显式配置
+`right_end_effector_pose_topic`（即声明双臂）时保留旧的 `ros2_robot_interface_dual_arm`。
+需要固定名称请显式设置 `config.node_name`。
+
+**说明：**
+- 自动发现结果与旧版一致（同一张图下 `is_wbc`、双臂/单臂、末端/夹爪/控制器话题、`_controller_joint_order` 等均相同；新增有界快照单测覆盖）。
+- 控制器参数服务暂时不可用时会在 `0.5s` 内快速放弃，接口仍可用，关节分类退回按名字的启发式分组；后续可调用 `reload_joint_categories()` 重新读取。
+- 连接后如需强制刷新自动发现（例如控制器晚于接口启动），可 `disconnect()` 后重新 `connect()`，或在实现中调用 `reload_joint_categories()`。
+
+**示例：**
+```python
+interface = ROS2RobotInterface(ROS2RobotInterfaceConfig())
+interface.connect()                     # 默认：最多等 0.2s 首帧数据
+# 立即返回、由上层自己等数据：
+interface.connect(wait_ready_timeout=0.0)
+```
 
 ---
 
@@ -2794,8 +2802,8 @@ if pose_in_base:
 
 **说明：**
 - 此方法可以在连接或未连接状态下使用
-- 如果接口已连接，会使用现有节点进行查询
-- 如果未连接，会创建一个临时节点来查询
+- 如果接口已连接，会使用现有节点直接读图（毫秒级返回）
+- 如果未连接，会创建一个临时节点，短暂 settle 后查询（不再固定 sleep）
 
 **返回值：**
 - `List[Dict[str, str]]`: 节点信息列表，每个字典包含：
@@ -2968,6 +2976,7 @@ MoveL / MoveC Action 的时长写在 goal 里；六个笛卡尔 `max_*` 省略�
 - 类型：参数服务
 - 名称：`{full_node_name}/list_parameters`、`describe_parameters`、`get_parameters`
 - 类型：`rcl_interfaces/srv/ListParameters` 等
+- 说明：不再固定 sleep；服务可用时三次调用本身约 2ms。接口已连接时复用接口节点，否则创建临时节点（`service_timeout`/`call_timeout` 可选，默认 0.5s 快速失败）。
 
 #### `set_node_parameters(full_node_name: str, parameters: Dict[str, Any]) -> bool`
 
@@ -3005,28 +3014,13 @@ print(f"参数设置结果: {ok}")
 
 关节分组判断（用于 `get_joint_state(categorized=True)`）：
 
-- `is_body_joint_name(name)`：名称含 `body`、`leg_` 前缀、`lift_joint` / `*_lift_joint`
-- `is_head_joint_name(name)`：名称含 `head`
+- `is_body_joint_name(name)`：名称以 `body` 开头，或以 `leg_` 开头，或等于 `lift_joint` / 以 `_lift_joint` 结尾
+- `is_head_joint_name(name)`：名称以 `head` 开头
 
 ```python
 from ros2_robot_interface import FSM_HOME, FSM_OCS2, FSM_COMPLIANCE
 interface.send_fsm_command(FSM_OCS2)
 ```
-
----
-
-## 快速参考表
-
-| 部分 | Handler 访问 | 发送命令 | 获取状态 | 检查到达 |
-|------|-------------|---------|---------|---------|
-| **左臂** | `left_arm_handler` | `send_target_stamped()` ⭐<br>`send_relative()`<br>`send_velocity()`<br>`send_target()`<br>`send_joint_positions()`<br>`execute_movel_action()` | `get_pose()` ⭐<br>`get_target_pose()` | `check_arrival()` ⭐ |
-| **右臂** | `right_arm_handler` | 同上 | 同上 | 同上 |
-| **双臂** | 直接方法 | `send_dual_arm_target_stamped()`<br>`send_dual_arm_joint_positions()`<br>`execute_path()`<br>`execute_joint_trajectory_action()`<br>`execute_dual_arm_movej_action()` | — | `check_arrive()` |
-| **左夹爪** | `left_gripper_handler` | `send_target_command()` ⭐<br>`send_joint_positions()` | `get_target_position()` | `check_arrival()` |
-| **右夹爪** | `right_gripper_handler` | `send_target_command()` ⭐<br>`send_joint_positions()` | `get_target_position()` | `check_arrival()` |
-| **灵巧手触觉** | 直接方法 | — | `get_hand_tactile(side, finger)` ⭐<br>`finger="all"` 取五指 | — |
-| **头部** | 直接方法 | `send_head_joint_positions()`<br>`send_head_joint_trajectory()` | `get_joint_state()` | `check_arrive('head')` |
-| **身体** | 直接方法 | `send_body_joint_positions()`<br>`send_body_joint_trajectory()`<br>`send_body_relative()`<br>`send_body_target()` ⭐<br>`send_body_target_stamped()`<br>`send_waist_lifting_pose_*()`<br>`execute_waist_lifting_pose_*_action()` | `get_joint_state()`<br>`get_body_current_pose()` | `check_arrive('body')`<br>`check_arrive('body_pose')` |
 
 ---
 
@@ -3058,7 +3052,7 @@ interface.send_fsm_command(FSM_OCS2)
 
 6. **默认阈值**（可在配置中修改）：
    - 手臂位置阈值：`config.pose_position_threshold`（默认 0.05 米）
-   - 手臂姿态阈值：`config.pose_orientation_threshold`（默认 0.1）
+   - 手臂姿态阈值：`config.pose_orientation_threshold`（默认 5.0，单位：度）
    - 夹爪位置阈值：`config.gripper_position_threshold`（默认 0.01）
    - 头部/身体关节阈值：`config.position_threshold`（默认 0.05 弧度）
 
@@ -3100,93 +3094,3 @@ interface.send_fsm_command(FSM_OCS2)
 | `check_pose_arrival(...)` | 笛卡尔到位判定（手臂 / body_pose 共用） |
 
 与 LeRobot 扁平 action/观测键相关的 `action_from_pose` / `obs_to_pose` 仍见 **`lerobot_robot_ros2.utils.pose_utils`**。
-
-
-### WBC 关节轨迹 Action
-
-`joint_trajectory_action_name` 默认 None，按检测到的 WBC/split 拓扑发现
-`/ocs2_wbc_controller/joint_trajectory_with_para` 或
-`/ocs2_arm_controller/joint_trajectory_with_para`；沿用 `topic_prefix` 命名空间处理。
-显式地址优先，未发现匹配接口不跨控制器回退。WBC 同名 Service 已移除。
-连接后复用 `execute_joint_trajectory_action(joint_names, waypoints, ...)`，
-可指定 WBC `joints` 中的 body、双臂或混合子集，不会跨控制器转发。
-
-```python
-result = interface.execute_joint_trajectory_action(
-    joint_names=body_joint_names, waypoints=[body_target_positions],
-    time_mode=False, max_velocity=0.2, max_acceleration=0.4, max_jerk=2.0,
-)
-```
-
-关节名称及位置须来自实际机器人配置。默认自动切换 MOVEJ。DOUBLES 使用
-请求的速度、加速度和 jerk 约束，时间模式使用 Goal 总时长或逐点累计时间，约束模式计算时长；
-非 DOUBLES 不承诺使用请求的 max_*。反馈回调不可调用阻塞方法。
-超时沿用公共取消逻辑；实际到位须结合关节反馈。分体腰部也已迁移为 Topic + Action。
-
-### 分体腰部关节轨迹 Action
-
-`body_joint_trajectory_action_name: str | None = None` 自动发现分体部署的
-`/body_joint_controller/joint_trajectory_with_para`，消息类型为
-`arms_ros2_control_msgs/action/JointTrajectory`。显式地址优先，支持 topic_prefix，
-自动地址重连时重新发现；不回退到 Service，也不占用双臂客户端。
-
-`wait_for_body_joint_trajectory_action_server(timeout=5.0) -> bool` 等待独立服务端。
-`execute_body_joint_trajectory_action(joint_names, waypoints, *, time_mode=True,
-movej_trajectory_duration=None, time_from_start=None, blend_ratio_percent=None, max_velocity=None, max_acceleration=None, max_jerk=None,
-auto_switch_fsm=True, feedback_callback=None, timeout=30.0,
-wait_for_server_timeout=5.0)` 返回 Action 结果，拒绝/超时等未取得结果时返回 None。
-参数和列表广播语义与 execute_joint_trajectory_action 一致；位置单位为 rad 或 m。
-DOUBLES 支持约束参数，非 DOUBLES 不承诺使用请求 max_*。
-默认经 body_joint 切 MOVEJ，服务端要求目标控制器实际处于 MOVEJ；失败时不能
-仅凭全局 FSM 缓存认定 body 已切换。反馈回调不应调用阻塞 API。
-超时沿用公共取消流程，实际停止/到位需要关节反馈验证。
-
-```python
-result = interface.execute_body_joint_trajectory_action(
-    body_joint_names, [body_target_positions], movej_trajectory_duration=3.0,
-)
-```
-
-该方法在 WBC 模式下拒绝执行（包括手动配置 body 地址时），请使用统一的
-execute_joint_trajectory_action。分体 body 与双臂分别执行，不保证同步起动。
-BasicJointController 所有实例（含 head）同名业务 Service 均已改为 Action；
-已有 send_body_joint_trajectory Topic 方法以及专用腰部升降接口保持不变。
-验证脚本：examples/test/10_body_waist/check_execute_body_joint_trajectory_action.py。
-
-### Topic 轨迹参数命名更新
-
-`send_joint_trajectory()`、`send_body_joint_trajectory()`、`send_head_joint_trajectory()`
-的 `trajectory_duration` 参数已改名为 `movej_trajectory_duration`，旧关键字不再接受；
-第三个位置参数含义不变。新增 `movej_trajectory_blend_ratio=None`，范围 [0, 1]，
-仅 DOUBLES 多点转接生效。两个参数都通过参数服务写入对应控制器，持续生效；
-None 不修改当前配置。它们不是轨迹消息中的逐点时间或逐点 blend ratio。
-
-```python
-interface.send_joint_trajectory(
-    joint_names=names, waypoints=points,
-    movej_trajectory_duration=5.0, movej_trajectory_blend_ratio=0.2,
-)
-```
-
-### Action 时间迁移检查脚本
-
-WBC 和 split body 检查脚本支持 --timing waypoints|total|default，分别验证累计时间、
-持久总时间和控制器默认时间；--dwell 可在首目标后增加显式停留（仅 waypoints）；
-body 的 --constraint 不发送任何时间字段。
-原生 split 双臂脚本把 --duration 作为每段时长，累加写入 time_from_start。
-旧 examples/test_movej_with_para.py 已迁移为原生 Action；其原混合模式多点示例
-改为统一时间模式、累计 6/11/17 秒，不再提供每点混合 time_mode。
-其余旧 MoveL/MoveC 示例的关节请求也迁移为 Action，但保留原有其他笛卡尔接口，
-不代表这些旧接口均已在当前控制器注册。新接口验证优先使用 examples/test 下脚本。
-
-Action 转接示例（总时长和逐点累计时间模式均适用）：
-
-```python
-interface.execute_joint_trajectory_action(
-    joint_names, waypoints, time_from_start=[2.0, 6.0, 16.0],
-    blend_ratio_percent=[0.0, 0.1, 0.2],
-)
-```
-
-原生客户端须设置 `JointTrajectory.Goal.use_waypoint_blend_ratio=True` 才使用各点的比例；
-否则读取规划开始时的 `movej_trajectory_blend_ratio`。更新后须重建并重启消息使用方。
