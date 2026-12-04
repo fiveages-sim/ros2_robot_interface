@@ -26,6 +26,12 @@ from .utils.discovery import list_nodes as _list_nodes, list_node_parameters as 
 from .interface.arrival import ArrivalMixin
 from .interface.body_head import BodyHeadMixin
 from .interface.connection import ConnectionMixin
+# Compatibility imports retained after the interface module split.
+from .interface.clock_watch import (
+    CLOCK_REGRESSION_THRESHOLD_SEC,
+    _ClockWatchTfBuffer,
+    note_stamp_regression,
+)
 from .interface.fsm_mode import FsmModeMixin
 from .interface.joint_categories import JointCategoryMixin
 from .interface.joint_commands import JointCommandMixin
