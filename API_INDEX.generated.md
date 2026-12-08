@@ -355,9 +355,6 @@ _Body, head, waist, and hand joint publishers._
 
 ## module `ros2_robot_interface.interface.clock_watch`
 
-- `note_stamp_regression(newest_stamp: float, stamp: Any) -> tuple[float, bool]` — Track the newest message stamp and report a large backwards jump.
-
-
 ## module `ros2_robot_interface.interface.connection`
 
 ## `ConnectionMixin`
@@ -555,6 +552,23 @@ _Raised when trying to connect while already connected._
 - `ensure_rclpy_context() -> None` — Initialize rclpy if needed, remembering whether this package owns it.
 - `shutdown_rclpy_if_owned() -> None` — Shut down the rclpy context created by this package (no-op otherwise).
 - `context_is_owned() -> bool` — Whether this package initialized the current rclpy context.
+
+
+## module `ros2_robot_interface.utils.tf_clock`
+
+## `TransformStampTracker`
+
+_Compare timestamps only within the same parent/child TF edge._
+
+- `__init__() -> None`
+- `observe(transform: Any) -> bool`
+
+- `note_stamp_regression(newest_stamp: float, stamp: Any) -> tuple[float, bool]` — Ignore unset/invalid stamps; flag a large backwards jump in one stream.
+
+
+## Constants
+
+- `CLOCK_REGRESSION_THRESHOLD_SEC = 1.0`
 
 
 ## module `ros2_robot_interface.utils.tf_transform`
