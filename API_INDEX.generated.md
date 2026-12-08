@@ -253,7 +253,7 @@ _单臂处理器 - 封装左臂或右臂的所有共同逻辑_
 - `send_target(pose: Pose) -> None`
 - `send_target_stamped(frame_id: str | Pose | None = None, pose: Optional[Pose] = None) -> None`
 - `send_relative(dx: float, dy: float, dz: float, droll: float = 0.0, dpitch: float = 0.0, dyaw: float = 0.0, frame_id: str = '') -> None`
-- `send_velocity(linear: Tuple[float, float, float], angular: Tuple[float, float, float]) -> None`
+- `send_velocity(linear: Tuple[float, float, float], angular: Tuple[float, float, float], frame_id: str = '') -> None`
 - `get_target_pose() -> Optional[Pose]`
 - `get_target_frame_id() -> Optional[str]` — Frame of the latest ``*_current_target`` PoseStamped (falls back to pose frame).
 - `get_frame_id() -> Optional[str]`
@@ -338,10 +338,13 @@ _Body, head, waist, and hand joint publishers._
 - `send_head_joint_positions(positions: List[float]) -> None`
 - `send_body_joint_positions(positions: List[float]) -> None`
 - `send_body_relative(dx: float, dy: float, dz: float, droll: float = 0.0, dpitch: float = 0.0, dyaw: float = 0.0, frame_id: str = '') -> None`
+- `send_body_velocity(linear: Tuple[float, float, float], angular: Tuple[float, float, float], frame_id: str = '') -> None`
 - `send_body_target(pose: Pose) -> None`
 - `send_body_target_stamped(frame_id: str = '', pose: Optional[Pose] = None) -> None`
 - `send_head_target(pose: Pose) -> None`
 - `send_head_target_stamped(frame_id: str = '', pose: Optional[Pose] = None) -> None`
+- `send_head_relative(dx: float, dy: float, dz: float, droll: float = 0.0, dpitch: float = 0.0, dyaw: float = 0.0, frame_id: str = '') -> None`
+- `send_head_velocity(linear: Tuple[float, float, float], angular: Tuple[float, float, float], frame_id: str = '') -> None`
 - `send_waist_lifting_pose_relative(dx: float, dz: float, dphi: float) -> None`
 - `send_waist_lifting_pose_absolute(x: float, z: float, phi: float) -> None`
 - `execute_waist_lifting_pose_action(mode: int, x: float, z: float, phi: float, *, auto_switch_fsm: bool = True, feedback_callback: Optional[Callable[[Any], None]] = None, timeout: float = 30.0, wait_for_server_timeout: float = 5.0) -> Any`

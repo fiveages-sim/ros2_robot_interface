@@ -117,25 +117,28 @@ interface.left_arm_handler.send_relative(0.03, 0.0, 0.0, frame_id="left_eef")
 ---
 
 
-#### `send_velocity(linear, angular) -> None`
+#### `send_velocity(linear, angular, frame_id="") -> None`
 
 **功能：** 发送连续笛卡尔速度流，控制器按控制周期积分成目标位姿（OCS2 状态）。
 
 **原理：**
 - 类型：Topic 发布
-- 名称：`{end_effector_target_topic}/twist`，即 `/left_target/twist` 或 `/right_target/twist`；右臂仅双臂模式存在
-- 消息：`geometry_msgs/msg/Twist`
+- 名称：
+  - 默认 `frame_id=""`：`{end_effector_target_topic}/twist`，即 `/left_target/twist` 或 `/right_target/twist`（`geometry_msgs/msg/Twist`）
+  - 传入非空 `frame_id`：`{end_effector_target_topic}/twist/stamped`，即 `/left_target/twist/stamped` 或 `/right_target/twist/stamped`（`geometry_msgs/msg/TwistStamped`）
+  - 右臂仅双臂模式存在
 - 隐式 FSM：切到 OCS2（经 `/fsm_command`）
 
 **参数：**
 - `linear` (`Tuple[float, float, float]`): 线速度 `(vx, vy, vz)`，单位 m/s
 - `angular` (`Tuple[float, float, float]`): 角速度 `(wx, wy, wz)`，单位 rad/s
+- `frame_id` (`str`): 速度表达所在的坐标系；默认空字符串，沿用无 stamp 的 `*/twist`（控制器 `base_frame` 下）。传入非空值（如 `"left_eef"`）时发布到 `*/twist/stamped`，控制器在回调内通过 TF 旋到 `base_frame` 后与 `*/twist` 共用 latch + `dt` 积分
 
 **说明：**
-- 速度表达在控制器 `base_frame` 下（Twist 无 frame 字段，直接在当前目标位姿上积分）
-- **latched 速度流**：控制器 latch 每条 Twist 并按控制周期 `dt` 积分；**0.2s 内没有新 Twist 消息会自动停止**
+- `frame_id=""` 时速度表达在控制器 `base_frame` 下；非空 `frame_id` 时在回调内经 TF 旋到 `base_frame`
+- **latched 速度流**：控制器 latch 每条速度并按控制周期 `dt` 积分；**0.2s 内没有新速度消息会自动停止**
 - 单次调用只维持约 0.2s；持续运动需调用方以 ≥5Hz 循环发布同一速度
-- 显式停止：发布全零速度 `(0,0,0)` / `(0,0,0)`
+- 显式停止：发布全零速度 `(0,0,0)` / `(0,0,0)`（任意一侧话题均可清零）
 - 发布前会清空 `latest_target_pose`，避免到位误判
 - 未创建 publisher 时抛 `ROS2NotConnectedError`
 
@@ -147,6 +150,13 @@ import time
 # 因此需要循环发布维持速度
 for _ in range(10):  # 约 0.5s 持续运动
     interface.left_arm_handler.send_velocity((0.05, 0.0, 0.0), (0.0, 0.0, 0.0))
+    time.sleep(0.05)
+
+# 沿末端坐标系 left_eef 的 X 以 0.03 m/s 持续移动（发布到 /left_target/twist/stamped）
+for _ in range(10):
+    interface.left_arm_handler.send_velocity(
+        (0.03, 0.0, 0.0), (0.0, 0.0, 0.0), frame_id="left_eef"
+    )
     time.sleep(0.05)
 
 # 显式停止
@@ -1318,6 +1328,26 @@ interface.send_body_joint_trajectory(
 interface.send_body_relative(0.03, 0.0, 0.0)
 ```
 
+#### `send_body_velocity(linear, angular, frame_id="") -> None`
+
+**功能：** 发送身体连续笛卡尔速度流，控制器按控制周期积分成 `body` 目标位姿（OCS2 状态）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：
+  - 默认 `frame_id=""`：`{config.body_target_topic}/twist`（`/body_target/twist`，`geometry_msgs/msg/Twist`）
+  - 传入非空 `frame_id`：`{config.body_target_topic}/twist/stamped`（`/body_target/twist/stamped`，`geometry_msgs/msg/TwistStamped`）
+- 隐式 FSM：非零速度时切到 OCS2；再经 `/mode_command` 切到 `BODY_TRACKING`（已是该模式则不重复发）；全零停止时不触发切换
+
+**参数：**
+- `linear` (`Tuple[float, float, float]`): 线速度 `(vx, vy, vz)`，单位 m/s
+- `angular` (`Tuple[float, float, float]`): 角速度 `(wx, wy, wz)`，单位 rad/s
+- `frame_id` (`str`): 速度表达所在的坐标系；默认空字符串（控制器 `base_frame` 下）。传入非空值（如 `"body_link"`）时发布到 `*/twist/stamped`，控制器在回调内通过 TF 旋到 `base_frame` 后与 `*/twist` 共用 latch + `0.2s` 超时 + `dt` 积分
+
+**说明：**
+- 仅 WBC 图上通常才有该 topic；未检测到时 `logger.warning` 后返回，不抛异常
+- 发布前清空 `body_current_target_pose`
+
 #### `send_body_target(pose: Pose) -> None`
 
 **功能：** 发送 body 绝对位姿目标（控制器 base_frame 坐标系下，立即生效、不插值）。
@@ -1409,6 +1439,43 @@ interface.send_body_target_stamped("base_link", target)
 **参数：**
 - `frame_id` (`str`): 目标位姿所在坐标系
 - `pose` (`Optional[Pose]`): 目标位姿；必须提供，否则抛 `ValueError`
+
+**说明：**
+- 未检测到 topic 时 `logger.warning` 后返回，不抛异常
+- 发布前清空 `head_current_target_pose`
+
+#### `send_head_relative(dx, dy, dz, droll=0.0, dpitch=0.0, dyaw=0.0, frame_id="") -> None`
+
+**功能：** 发送头部一次笛卡尔相对位移，叠到当前头部指令目标上并走 MoveL。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`{config.head_target_topic}/relative`（`/head_target/relative`）
+- 消息：`geometry_msgs/msg/TwistStamped`
+- 到位依赖：`/head_current_target`
+- 执行参数：与手臂笛卡尔相同，`arm_controller` / `wbc_controller` 上的 `movel_*`
+
+**参数：** 与 `ArmHandler.send_relative` 相同（米 / 弧度 RPY；`frame_id` 默认空）
+
+**说明：**
+- 同样是一次增量，不是绝对位姿
+- 未检测到 topic 时 `logger.warning` 后返回，不抛异常
+- 发布前清空 `head_current_target_pose`
+
+#### `send_head_velocity(linear, angular, frame_id="") -> None`
+
+**功能：** 发送头部连续笛卡尔速度流，控制器按控制周期积分成 `head` 目标位姿（OCS2 `HEAD_TRACKING` 状态）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：
+  - 默认 `frame_id=""`：`{config.head_target_topic}/twist`（`/head_target/twist`，`geometry_msgs/msg/Twist`）
+  - 传入非空 `frame_id`：`{config.head_target_topic}/twist/stamped`（`/head_target/twist/stamped`，`geometry_msgs/msg/TwistStamped`）
+
+**参数：**
+- `linear` (`Tuple[float, float, float]`): 线速度 `(vx, vy, vz)`，单位 m/s
+- `angular` (`Tuple[float, float, float]`): 角速度 `(wx, wy, wz)`，单位 rad/s
+- `frame_id` (`str`): 速度表达所在的坐标系；默认空字符串（控制器 `base_frame` 下）。传入非空值（如 `"head_link2"`）时发布到 `*/twist/stamped`，控制器在回调内通过 TF 旋到 `base_frame` 后与 `*/twist` 共用 latch + `0.2s` 超时 + `dt` 积分
 
 **说明：**
 - 未检测到 topic 时 `logger.warning` 后返回，不抛异常
@@ -2890,7 +2957,7 @@ MoveL / MoveC Action 的时长写在 goal 里；六个笛卡尔 `max_*` 省略�
 - **未实现**。调用只打 `logger.warning("Cartesian velocity control not implemented yet")`，不发布任何 topic。
 - `config.max_linear_velocity` / `max_angular_velocity` 目前也未使用。
 
-> **实际可用的左右臂速度控制见 [手臂控制](#手臂控制-arm-handler) 的 `left_arm_handler.send_velocity()` / `right_arm_handler.send_velocity()`**（发布到 `/left_target/twist`、`/right_target/twist`）。
+> **实际可用的左右臂速度控制见 [手臂控制](#手臂控制-arm-handler) 的 `left_arm_handler.send_velocity()` / `right_arm_handler.send_velocity()`**（发布到 `/left_target/twist`、`/right_target/twist`，或传入 `frame_id` 时发布到 `/left_target/twist/stamped`、`/right_target/twist/stamped`）。
 
 ---
 

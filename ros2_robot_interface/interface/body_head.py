@@ -2,8 +2,8 @@
 
 import logging
 import time
-from typing import Any, Callable, List, Optional
-from geometry_msgs.msg import Pose, PoseStamped, TwistStamped
+from typing import Any, Callable, List, Optional, Tuple
+from geometry_msgs.msg import Pose, PoseStamped, Twist, TwistStamped
 from std_msgs.msg import Float64, Float64MultiArray
 from arms_ros2_control_msgs.action import WaistLiftingPose
 from ..utils.exceptions import ROS2NotConnectedError
@@ -193,6 +193,62 @@ class BodyHeadMixin:
             f"linear=({dx}, {dy}, {dz}) angular=({droll}, {dpitch}, {dyaw})"
         )
 
+    def send_body_velocity(
+        self,
+        linear: Tuple[float, float, float],
+        angular: Tuple[float, float, float],
+        frame_id: str = "",
+    ) -> None:
+        if not self.is_connected:
+            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
+
+        if frame_id:
+            if self.body_target_twist_stamped_pub is None:
+                logger.warning(
+                    "Body target twist_stamped publisher not initialized. "
+                    "Set body_target_topic in config."
+                )
+                return
+        elif self.body_target_twist_pub is None:
+            logger.warning(
+                "Body target twist publisher not initialized. "
+                "Set body_target_topic in config."
+            )
+            return
+
+        if any(abs(float(v)) >= 1e-9 for v in (*linear, *angular)):
+            self.auto_switch_fsm_for_control("arm_pose")
+            self._switch_body_mode_if_needed("BODY_TRACKING")
+
+        self.body_current_target_pose = None
+
+        if frame_id:
+            msg = TwistStamped()
+            msg.header.frame_id = frame_id
+            msg.header.stamp = self.robot_node.get_clock().now().to_msg()
+            msg.twist.linear.x = float(linear[0])
+            msg.twist.linear.y = float(linear[1])
+            msg.twist.linear.z = float(linear[2])
+            msg.twist.angular.x = float(angular[0])
+            msg.twist.angular.y = float(angular[1])
+            msg.twist.angular.z = float(angular[2])
+            self.body_target_twist_stamped_pub.publish(msg)
+            logger.debug(
+                f"Published body twist/stamped in frame '{frame_id}': "
+                f"linear={tuple(linear)} angular={tuple(angular)}"
+            )
+            return
+
+        msg = Twist()
+        msg.linear.x = float(linear[0])
+        msg.linear.y = float(linear[1])
+        msg.linear.z = float(linear[2])
+        msg.angular.x = float(angular[0])
+        msg.angular.y = float(angular[1])
+        msg.angular.z = float(angular[2])
+        self.body_target_twist_pub.publish(msg)
+        logger.debug(f"Published body twist: linear={tuple(linear)} angular={tuple(angular)}")
+
     def send_body_target(self, pose: Pose) -> None:
         if not self.is_connected:
             raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
@@ -271,6 +327,95 @@ class BodyHeadMixin:
         msg.pose = pose
         self.head_target_stamped_pub.publish(msg)
         logger.debug(f"Published head target (stamped) in frame '{frame_id}': {pose}")
+
+    def send_head_relative(
+        self,
+        dx: float,
+        dy: float,
+        dz: float,
+        droll: float = 0.0,
+        dpitch: float = 0.0,
+        dyaw: float = 0.0,
+        frame_id: str = "",
+    ) -> None:
+        if not self.is_connected:
+            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
+
+        if self.head_target_relative_pub is None:
+            logger.warning(
+                "Head target relative publisher not initialized. "
+                "Set head_target_topic in config."
+            )
+            return
+
+        self.head_current_target_pose = None
+
+        msg = TwistStamped()
+        msg.header.frame_id = frame_id
+        msg.header.stamp = self.robot_node.get_clock().now().to_msg()
+        msg.twist.linear.x = float(dx)
+        msg.twist.linear.y = float(dy)
+        msg.twist.linear.z = float(dz)
+        msg.twist.angular.x = float(droll)
+        msg.twist.angular.y = float(dpitch)
+        msg.twist.angular.z = float(dyaw)
+        self.head_target_relative_pub.publish(msg)
+        logger.debug(
+            f"Published head relative in frame '{frame_id}': "
+            f"linear=({dx}, {dy}, {dz}) angular=({droll}, {dpitch}, {dyaw})"
+        )
+
+    def send_head_velocity(
+        self,
+        linear: Tuple[float, float, float],
+        angular: Tuple[float, float, float],
+        frame_id: str = "",
+    ) -> None:
+        if not self.is_connected:
+            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
+
+        if frame_id:
+            if self.head_target_twist_stamped_pub is None:
+                logger.warning(
+                    "Head target twist_stamped publisher not initialized. "
+                    "Set head_target_topic in config."
+                )
+                return
+        elif self.head_target_twist_pub is None:
+            logger.warning(
+                "Head target twist publisher not initialized. "
+                "Set head_target_topic in config."
+            )
+            return
+
+        self.head_current_target_pose = None
+
+        if frame_id:
+            msg = TwistStamped()
+            msg.header.frame_id = frame_id
+            msg.header.stamp = self.robot_node.get_clock().now().to_msg()
+            msg.twist.linear.x = float(linear[0])
+            msg.twist.linear.y = float(linear[1])
+            msg.twist.linear.z = float(linear[2])
+            msg.twist.angular.x = float(angular[0])
+            msg.twist.angular.y = float(angular[1])
+            msg.twist.angular.z = float(angular[2])
+            self.head_target_twist_stamped_pub.publish(msg)
+            logger.debug(
+                f"Published head twist/stamped in frame '{frame_id}': "
+                f"linear={tuple(linear)} angular={tuple(angular)}"
+            )
+            return
+
+        msg = Twist()
+        msg.linear.x = float(linear[0])
+        msg.linear.y = float(linear[1])
+        msg.linear.z = float(linear[2])
+        msg.angular.x = float(angular[0])
+        msg.angular.y = float(angular[1])
+        msg.angular.z = float(angular[2])
+        self.head_target_twist_pub.publish(msg)
+        logger.debug(f"Published head twist: linear={tuple(linear)} angular={tuple(angular)}")
 
     def send_waist_lifting_pose_relative(self, dx: float, dz: float, dphi: float) -> None:
         if not self.is_connected:

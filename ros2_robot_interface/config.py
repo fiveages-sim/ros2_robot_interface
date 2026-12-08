@@ -78,8 +78,8 @@ class ROS2RobotInterfaceConfig:
     body_current_pose_topic: str | None = None  # 【可自动检测】body 当前笛卡尔位姿话题（PoseStamped），例如 "/body_current_pose"，用于 body pose 到位判定
     body_current_target_pose_topic: str | None = None  # 【可自动检测】body 目标笛卡尔位姿话题（PoseStamped），例如 "/body_current_target"，用于 body pose 到位判定
     body_target_relative_topic: str | None = None  # 【可自动检测】body 一次笛卡尔相对位移话题（TwistStamped），例如 "/body_target/relative"
-    body_target_topic: str | None = None  # 【可自动检测】body 绝对位姿目标话题（Pose），例如 "/body_target"；stamped 由 f"{body_target_topic}/stamped" 推导
-    head_target_topic: str | None = None  # 【可自动检测】head 绝对位姿目标话题（Pose），例如 "/head_target"；stamped 由 f"{head_target_topic}/stamped" 推导
+    body_target_topic: str | None = None  # 【可自动检测】body 绝对位姿目标话题（Pose），例如 "/body_target"；/stamped、/twist、/twist/stamped 由 f"{body_target_topic}/..." 推导
+    head_target_topic: str | None = None  # 【可自动检测】head 绝对位姿目标话题（Pose），例如 "/head_target"；/relative、/stamped、/twist、/twist/stamped 由 f"{head_target_topic}/..." 推导
     head_current_target_pose_topic: str | None = None  # 【可自动检测】head 目标笛卡尔位姿反馈（PoseStamped），例如 "/head_current_target"
     head_marker_link_name: str | None = "head_link2"  # WBC 头部 marker 初始化用的 TF link（与 ATM 默认一致）
 

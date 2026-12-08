@@ -131,8 +131,13 @@ class ROS2RobotInterface(
         self.body_target_relative_pub: Publisher | None = None
         self.body_target_pub: Publisher | None = None
         self.body_target_stamped_pub: Publisher | None = None
+        self.body_target_twist_pub: Publisher | None = None
+        self.body_target_twist_stamped_pub: Publisher | None = None
+        self.head_target_relative_pub: Publisher | None = None
         self.head_target_pub: Publisher | None = None
         self.head_target_stamped_pub: Publisher | None = None
+        self.head_target_twist_pub: Publisher | None = None
+        self.head_target_twist_stamped_pub: Publisher | None = None
         self.fsm_command_pub: Publisher | None = None
         self.mode_command_pub: Publisher | None = None
         self.head_joint_controller_pub: Publisher | None = None

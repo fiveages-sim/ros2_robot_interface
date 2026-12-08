@@ -92,6 +92,7 @@ class ArmHandler:
         self.target_stamped_pub: Optional[Publisher] = None
         self.relative_pub: Optional[Publisher] = None
         self.twist_pub: Optional[Publisher] = None
+        self.twist_stamped_pub: Optional[Publisher] = None
         self.joint_controller_pub: Optional[Publisher] = None
     
     def initialize(self) -> None:
@@ -133,6 +134,9 @@ class ArmHandler:
             )
             self.twist_pub = self.node.create_publisher(
                 Twist, f"{self.target_topic}/twist", 10
+            )
+            self.twist_stamped_pub = self.node.create_publisher(
+                TwistStamped, f"{self.target_topic}/twist/stamped", 10
             )
             logger.debug(f"{self.label}: Created target publishers for {self.target_topic}")
         else:
@@ -281,8 +285,14 @@ class ArmHandler:
         self,
         linear: Tuple[float, float, float],
         angular: Tuple[float, float, float],
+        frame_id: str = "",
     ) -> None:
-        if self.twist_pub is None:
+        if frame_id:
+            if self.twist_stamped_pub is None:
+                raise ROS2NotConnectedError(
+                    f"{self.label} twist_stamped publisher not initialized"
+                )
+        elif self.twist_pub is None:
             raise ROS2NotConnectedError(f"{self.label} twist publisher not initialized")
 
         if self.config.auto_switch_fsm_before_control and self.fsm_command_callback is not None:
@@ -296,6 +306,23 @@ class ArmHandler:
 
         # 速度流期间目标位姿持续变化，清空旧的 current target，避免到位误判
         self.latest_target_pose = None
+
+        if frame_id:
+            msg = TwistStamped()
+            msg.header.frame_id = frame_id
+            msg.header.stamp = self.node.get_clock().now().to_msg()
+            msg.twist.linear.x = float(linear[0])
+            msg.twist.linear.y = float(linear[1])
+            msg.twist.linear.z = float(linear[2])
+            msg.twist.angular.x = float(angular[0])
+            msg.twist.angular.y = float(angular[1])
+            msg.twist.angular.z = float(angular[2])
+            self.twist_stamped_pub.publish(msg)
+            logger.debug(
+                f"Published {self.label.lower()} twist/stamped in frame '{frame_id}': "
+                f"linear={tuple(linear)} angular={tuple(angular)}"
+            )
+            return
 
         msg = Twist()
         msg.linear.x = float(linear[0])
@@ -418,6 +445,10 @@ class ArmHandler:
         if self.twist_pub:
             self.twist_pub.destroy()
             self.twist_pub = None
+
+        if self.twist_stamped_pub:
+            self.twist_stamped_pub.destroy()
+            self.twist_stamped_pub = None
 
         if self.joint_controller_pub:
             self.joint_controller_pub.destroy()

@@ -6,7 +6,7 @@ import threading
 import time
 from typing import List, NamedTuple, Optional
 import rclpy
-from geometry_msgs.msg import Pose, PoseStamped, TwistStamped, WrenchStamped
+from geometry_msgs.msg import Pose, PoseStamped, Twist, TwistStamped, WrenchStamped
 from nav_msgs.msg import Path
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
@@ -467,15 +467,6 @@ class ConnectionMixin:
             )
             logger.info(f"Created body target relative publisher: {self.config.body_target_relative_topic}")
 
-        if self.config.body_target_topic:
-            self.body_target_pub = self.robot_node.create_publisher(
-                Pose, self.config.body_target_topic, 10
-            )
-            self.body_target_stamped_pub = self.robot_node.create_publisher(
-                PoseStamped, f"{self.config.body_target_topic}/stamped", 10
-            )
-            logger.info(f"Created body target publishers: {self.config.body_target_topic} (+ /stamped)")
-
         # WBC body/head cartesian targets (ATM BodyMarker / HeadMarker contract).
         # Defaults are set after topic relativization, so keep them node-relative
         # when the interface lives under a robot namespace.
@@ -486,16 +477,25 @@ class ConnectionMixin:
                 if node_ns
                 else "/body_target"
             )
-            if self.body_target_pub is None:
-                self.body_target_pub = self.robot_node.create_publisher(
-                    Pose, self.config.body_target_topic, 10
-                )
-                self.body_target_stamped_pub = self.robot_node.create_publisher(
-                    PoseStamped, f"{self.config.body_target_topic}/stamped", 10
-                )
-                logger.info(
-                    f"Created body target publishers: {self.config.body_target_topic} (+ /stamped)"
-                )
+
+        if self.config.body_target_topic:
+            self.body_target_pub = self.robot_node.create_publisher(
+                Pose, self.config.body_target_topic, 10
+            )
+            self.body_target_stamped_pub = self.robot_node.create_publisher(
+                PoseStamped, f"{self.config.body_target_topic}/stamped", 10
+            )
+            self.body_target_twist_pub = self.robot_node.create_publisher(
+                Twist, f"{self.config.body_target_topic}/twist", 10
+            )
+            self.body_target_twist_stamped_pub = self.robot_node.create_publisher(
+                TwistStamped, f"{self.config.body_target_topic}/twist/stamped", 10
+            )
+            logger.info(
+                f"Created body target publishers: {self.config.body_target_topic} "
+                "(+ /stamped, /twist, /twist/stamped)"
+            )
+
         if self.is_wbc and self.config.head_target_topic is None:
             self.config.head_target_topic = (
                 to_node_relative_topic("/head_target", node_ns)
@@ -523,14 +523,24 @@ class ConnectionMixin:
             )
 
         if self.config.head_target_topic:
+            self.head_target_relative_pub = self.robot_node.create_publisher(
+                TwistStamped, f"{self.config.head_target_topic}/relative", 10
+            )
             self.head_target_pub = self.robot_node.create_publisher(
                 Pose, self.config.head_target_topic, 10
             )
             self.head_target_stamped_pub = self.robot_node.create_publisher(
                 PoseStamped, f"{self.config.head_target_topic}/stamped", 10
             )
+            self.head_target_twist_pub = self.robot_node.create_publisher(
+                Twist, f"{self.config.head_target_topic}/twist", 10
+            )
+            self.head_target_twist_stamped_pub = self.robot_node.create_publisher(
+                TwistStamped, f"{self.config.head_target_topic}/twist/stamped", 10
+            )
             logger.info(
-                f"Created head target publishers: {self.config.head_target_topic} (+ /stamped)"
+                f"Created head target publishers: {self.config.head_target_topic} "
+                "(+ /relative, /stamped, /twist, /twist/stamped)"
             )
 
     def _create_action_clients(self) -> None:
@@ -987,8 +997,13 @@ class ConnectionMixin:
             "body_target_relative_pub",
             "body_target_pub",
             "body_target_stamped_pub",
+            "body_target_twist_pub",
+            "body_target_twist_stamped_pub",
+            "head_target_relative_pub",
             "head_target_pub",
             "head_target_stamped_pub",
+            "head_target_twist_pub",
+            "head_target_twist_stamped_pub",
         )
         self.body_current_pose = None
         self.body_current_pose_frame_id = None
