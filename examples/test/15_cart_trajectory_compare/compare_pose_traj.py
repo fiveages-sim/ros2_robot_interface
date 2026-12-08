@@ -996,16 +996,12 @@ def _format_metric_lines(layer_metrics, include_geom=True):
         if include_geom:
             lines.append(
                 f"{role}({m['pair_label']}): "
-                f"RMSE {m['pos_rmse_mm']:.2f}mm/{m['ang_rmse_deg']:.2f}deg | "
-                f"CT {m['cross_track_mean_mm']:.2f}/{m['cross_track_max_mm']:.2f}mm | "
-                f"End {m['endpoint_pos_mm']:.2f}mm/{m['endpoint_ang_deg']:.2f}deg"
+                f"Pos RMSE {m['pos_rmse_mm']:.2f} mm | Ori RMSE {m['ang_rmse_deg']:.3f} deg"
             )
         else:
             lines.append(
                 f"{role}({m['pair_label']}): "
-                f"Ori RMSE {m['ang_rmse_deg']:.3f}deg | "
-                f"Max {m['ang_max_deg']:.3f}deg | "
-                f"End {m['endpoint_ang_deg']:.3f}deg"
+                f"Ori RMSE {m['ang_rmse_deg']:.3f} deg"
             )
     return lines
 
