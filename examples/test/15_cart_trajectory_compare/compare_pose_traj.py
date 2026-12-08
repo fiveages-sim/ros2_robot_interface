@@ -89,21 +89,52 @@ pred_* + real_*，会自动走 pred↔real。
 终端另会打印点数、时间范围、位置范围与总路径长度。
 """
 
+import csv
 import os
-import pandas as pd
+import shutil
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 from pathlib import Path
 from mpl_toolkits.mplot3d import Axes3D
 from scipy.spatial.transform import Rotation as R, Slerp
 from scipy import interpolate
 
-# 设置matplotlib使用英文
 plt.rcParams['font.family'] = 'DejaVu Sans'
 plt.rcParams['axes.unicode_minus'] = False
 
 CROSS_TRACK_MOTION_THRESHOLD_M = 0.01e-3
 CROSS_TRACK_CONSECUTIVE_FRAMES = 3
+SEGMENT_GAP_THRESHOLD_S = 0.2
+REAL_SLICE_PADDING_S = 0.005
+
+CHANNEL_LABELS = {
+    'target': 'Target',
+    'pred': 'Predicted',
+    'cal': 'Calculated',
+    'ik': 'IK',
+    'real': 'Actual',
+}
+
+CHANNEL_STYLES = {
+    'target': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.0, 'alpha': 0.85},
+    'cal': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.0, 'alpha': 0.85},
+    'pred': {'color': '#2ca02c', 'linestyle': '-.', 'linewidth': 1.8, 'alpha': 0.85},
+    'ik': {'color': '#2ca02c', 'linestyle': '-.', 'linewidth': 1.8, 'alpha': 0.85},
+    'real': {'color': '#d62728', 'linestyle': '--', 'linewidth': 1.8, 'alpha': 0.85},
+}
+
+MODE_CHANNELS = {
+    'ocs2': ('target', 'pred', 'real'),
+    'movej': ('cal', 'ik', 'real'),
+}
+
+MODE_ANCHORS = {
+    'ocs2': ('target', 'pred'),
+    'movej': ('cal', 'ik'),
+}
+
+RAW_PREFIXES = ('target_', 'pred_', 'cal_', 'ik_', 'real_')
 
 def quaternion_to_euler(quat):
     """四元数转欧拉角（度）。输入格式 [qx, qy, qz, qw]，与 ROS geometry_msgs/Quaternion 一致。"""
@@ -235,12 +266,38 @@ def compute_cross_track_metrics(reference_positions, actual_positions,
         "max_mm": float(np.max(distances) * 1000.0),
     }
 
+def _read_traj_csv_rows(file_path):
+    with open(file_path, 'r', newline='', encoding='utf-8') as f:
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames or []
+        rows = list(reader)
+    return fieldnames, rows
+
 def load_data_from_csv(file_path, file_type='cal', align_motion_start=False):
-    df = pd.read_csv(file_path)
-    positions = df[['position_x', 'position_y', 'position_z']].values
-    quaternions = df[['orientation_x', 'orientation_y',
-                      'orientation_z', 'orientation_w']].values
-    raw_timestamps = (df['timestamp_sec'] + df['timestamp_nanosec'] * 1e-9).values
+    _, rows = _read_traj_csv_rows(file_path)
+    if not rows:
+        empty = np.zeros((0, 3), dtype=float)
+        return empty, np.zeros((0, 4), dtype=float), np.zeros((0,), dtype=float), rows
+    positions = np.array(
+        [[float(r['position_x']), float(r['position_y']), float(r['position_z'])] for r in rows],
+        dtype=float,
+    )
+    quaternions = np.array(
+        [[float(r['orientation_x']), float(r['orientation_y']),
+          float(r['orientation_z']), float(r['orientation_w'])] for r in rows],
+        dtype=float,
+    )
+    raw_timestamps = np.array(
+        [int(r['timestamp_sec']) + int(r['timestamp_nanosec']) * 1e-9 for r in rows],
+        dtype=float,
+    )
+    if len(raw_timestamps) > 1:
+        keep = np.concatenate(([True], np.diff(raw_timestamps) > 0.0))
+        if not np.all(keep):
+            positions = positions[keep]
+            quaternions = quaternions[keep]
+            raw_timestamps = raw_timestamps[keep]
+            rows = [r for r, k in zip(rows, keep) if k]
     if align_motion_start:
         start_index = detect_motion_start_index(positions)
         timestamps = raw_timestamps - raw_timestamps[start_index]
@@ -251,7 +308,66 @@ def load_data_from_csv(file_path, file_type='cal', align_motion_start=False):
         )
     else:
         timestamps = raw_timestamps
-    return positions, quaternions, timestamps, df
+    return positions, quaternions, timestamps, rows
+
+def crop_series_to_common_window(series_list):
+    if len(series_list) < 2:
+        return series_list
+    common_start = max(s['timestamps'][0] for s in series_list)
+    common_end = min(s['timestamps'][-1] for s in series_list)
+    if common_start >= common_end:
+        return series_list
+    cropped = []
+    for s in series_list:
+        t = s['timestamps']
+        mask = (t >= common_start) & (t <= common_end)
+        if np.count_nonzero(mask) >= 2:
+            cropped.append({
+                'channel': s['channel'],
+                'label': s['label'],
+                'positions': s['positions'][mask],
+                'quaternions': s['quaternions'][mask],
+                'timestamps': t[mask],
+            })
+        else:
+            cropped.append(s)
+    return cropped
+
+def interpolate_series_positions(series_list):
+    common_start = max(s['timestamps'][0] for s in series_list)
+    common_end = min(s['timestamps'][-1] for s in series_list)
+    if common_start >= common_end:
+        common_start = min(s['timestamps'][0] for s in series_list)
+        common_end = max(s['timestamps'][-1] for s in series_list)
+    num_samples = max(len(s['timestamps']) for s in series_list)
+    common_time = np.linspace(common_start, common_end, num_samples)
+    interp_list = []
+    for s in series_list:
+        out = np.zeros((num_samples, 3))
+        for i in range(3):
+            f = interpolate.interp1d(
+                s['timestamps'], s['positions'][:, i],
+                kind='linear', bounds_error=False, fill_value='extrapolate'
+            )
+            out[:, i] = f(common_time)
+        interp_list.append(out)
+    return common_time, interp_list
+
+def interpolate_series_quaternions(series_list):
+    common_start = max(s['timestamps'][0] for s in series_list)
+    common_end = min(s['timestamps'][-1] for s in series_list)
+    if common_start >= common_end:
+        common_start = min(s['timestamps'][0] for s in series_list)
+        common_end = max(s['timestamps'][-1] for s in series_list)
+    num_samples = max(len(s['timestamps']) for s in series_list)
+    common_time = np.linspace(common_start, common_end, num_samples)
+    interp_list = []
+    for s in series_list:
+        t = s['timestamps']
+        clamped_time = np.clip(common_time, t[0], t[-1])
+        slerp = Slerp(t, R.from_quat(s['quaternions']))
+        interp_list.append(slerp(clamped_time).as_quat())
+    return common_time, interp_list
 
 def interpolate_to_common_time(cal_timestamps, cal_data, real_timestamps, real_data):
     """将两组数据插值到共同的时间轴上"""
@@ -668,30 +784,452 @@ def print_comparison_statistics(cal_positions, cal_quaternions, cal_timestamps,
         ref_label=ref_label,
     )
 
-def _dir_has_traj_csv(path: str) -> bool:
-    """目录内是否直接含 pred_/cal_/real_ CSV（旧扁平录制结构）。"""
-    names = os.listdir(path) if os.path.isdir(path) else []
-    return any(
-        n.endswith(".csv") and (
-            n.startswith("pred_") or n.startswith("cal_") or n.startswith("real_")
-        )
-        for n in names
+def _channel_style(channel):
+    return CHANNEL_STYLES.get(
+        channel,
+        {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 1.8, 'alpha': 0.85},
     )
 
+def plot_combined_3d_multi(series_list, arm_label='', title_prefix=''):
+    arm_tag = f' [{arm_label}]' if arm_label else ''
+    fig = plt.figure(figsize=(14, 10))
+    ax = fig.add_subplot(111, projection='3d')
 
-def select_session_and_steps():
-    """返回待对比的 run 目录列表（每个元素是含 CSV 的目录绝对路径）。
+    all_positions = np.vstack([s['positions'] for s in series_list])
+    extent = float(np.ptp(all_positions, axis=0).max())
+    arrow_length = float(np.clip(0.08 * max(extent, 1e-6), 0.002, 0.05))
 
-    流程：先选 record_data 下会话；若会话根已有 CSV 则直接返回该目录（兼容旧扁平）；
-    否则再选 step 子目录，或选「全部 step」依次对比。找不到数据时返回 None。
-    """
-    record_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "record_data")
+    legend_elements = []
+    for s in series_list:
+        st = _channel_style(s['channel'])
+        pos = s['positions']
+        quat = s['quaternions']
+        lbl = s['label']
+        ax.plot(
+            pos[:, 0], pos[:, 1], pos[:, 2],
+            color=st['color'], linestyle=st['linestyle'],
+            linewidth=st['linewidth'], alpha=st['alpha'],
+        )
+        ax.scatter(
+            *pos[0], color=st['color'], s=130, marker='o',
+            edgecolors='black', linewidth=1.5,
+        )
+        ax.scatter(
+            *pos[-1], color=st['color'], s=130, marker='s',
+            edgecolors='black', linewidth=1.5,
+        )
+        step = max(1, len(pos) // 20)
+        for i in range(0, len(pos), step):
+            p = pos[i]
+            rot = R.from_quat(quat[i])
+            for axis_vec in ([arrow_length, 0, 0], [0, arrow_length, 0], [0, 0, arrow_length]):
+                d = rot.apply(axis_vec)
+                ax.quiver(
+                    p[0], p[1], p[2], d[0], d[1], d[2],
+                    color=st['color'], arrow_length_ratio=0.1, alpha=0.5, linewidth=1,
+                )
+        legend_elements.append(
+            Line2D([0], [0], color=st['color'], lw=st['linewidth'],
+                   linestyle=st['linestyle'], label=f'{lbl}{arm_tag}')
+        )
+
+    legend_elements.extend([
+        Line2D([0], [0], color='gray', marker='o', lw=0, markersize=8, label='Start'),
+        Line2D([0], [0], color='gray', marker='s', lw=0, markersize=8, label='End'),
+    ])
+    ax.legend(handles=legend_elements, loc='upper left', fontsize=9)
+    ax.set_xlabel('X (m)', fontsize=12)
+    ax.set_ylabel('Y (m)', fontsize=12)
+    ax.set_zlabel('Z (m)', fontsize=12)
+
+    names = ' / '.join(s['label'] for s in series_list)
+    prefix = f'{title_prefix} ' if title_prefix else ''
+    ax.set_title(f'{prefix}[{arm_label}] 3D Trajectory: {names}' if arm_label else f'{prefix}3D Trajectory: {names}', fontsize=13)
+    ax.view_init(elev=20, azim=45)
+
+    max_range = max(extent / 2.0, 1e-4)
+    mid = np.mean(all_positions, axis=0)
+    ax.set_xlim(mid[0] - max_range, mid[0] + max_range)
+    ax.set_ylim(mid[1] - max_range, mid[1] + max_range)
+    ax.set_zlim(mid[2] - max_range, mid[2] + max_range)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+def plot_comparison_position_multi(series_list, arm_label='', title_prefix=''):
+    arm_tag = f' [{arm_label}]' if arm_label else ''
+    common_time, interp_list = interpolate_series_positions(series_list)
+    rel_time = common_time - common_time[0]
+    fig, axes = plt.subplots(3, 1, figsize=(14, 10), sharex=True)
+    axis_names = ['X', 'Y', 'Z']
+    prefix = f'{title_prefix} ' if title_prefix else ''
+
+    for i, (ax, axis_name) in enumerate(zip(axes, axis_names)):
+        for s, pos_interp in zip(series_list, interp_list):
+            st = _channel_style(s['channel'])
+            ax.plot(
+                rel_time, pos_interp[:, i],
+                color=st['color'], linestyle=st['linestyle'],
+                linewidth=st['linewidth'], alpha=st['alpha'],
+                label=f"{s['label']} {axis_name}{arm_tag}",
+            )
+        ax.set_ylabel(f'{axis_name} Position (m)')
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc='upper left', fontsize=9)
+        if i == 0:
+            ax.set_title(
+                f'{prefix}[{arm_label}] Position vs Time (Time-aligned)'
+                if arm_label else f'{prefix}Position vs Time (Time-aligned)',
+                fontsize=13,
+            )
+        if i == 2:
+            ax.set_xlabel('Elapsed Time in Segment (s)')
+
+    fig.text(
+        0.02, 0.01,
+        f'Common abs time: [{common_time[0]:.3f}, {common_time[-1]:.3f}] s '
+        f'(duration {common_time[-1] - common_time[0]:.2f} s)',
+        fontsize=9, style='italic',
+    )
+    plt.tight_layout()
+    return fig
+
+def plot_comparison_quaternion_multi(series_list, arm_label='', title_prefix=''):
+    arm_tag = f' [{arm_label}]' if arm_label else ''
+    common_time, interp_list = interpolate_series_quaternions(series_list)
+    rel_time = common_time - common_time[0]
+    fig, axes = plt.subplots(4, 1, figsize=(14, 12), sharex=True)
+    quat_names = ['qx', 'qy', 'qz', 'qw']
+    prefix = f'{title_prefix} ' if title_prefix else ''
+
+    for i, (ax, q_name) in enumerate(zip(axes, quat_names)):
+        for s, quat_interp in zip(series_list, interp_list):
+            st = _channel_style(s['channel'])
+            ax.plot(
+                rel_time, quat_interp[:, i],
+                color=st['color'], linestyle=st['linestyle'],
+                linewidth=st['linewidth'], alpha=st['alpha'],
+                label=f"{s['label']} {q_name}{arm_tag}",
+            )
+        ax.set_ylabel(q_name)
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc='upper left', fontsize=9)
+        if i == 0:
+            ax.set_title(
+                f'{prefix}[{arm_label}] Quaternion vs Time (Time-aligned)'
+                if arm_label else f'{prefix}Quaternion vs Time (Time-aligned)',
+                fontsize=13,
+            )
+        if i == 3:
+            ax.set_xlabel('Elapsed Time in Segment (s)')
+
+    fig.text(
+        0.02, 0.01,
+        f'Common abs time: [{common_time[0]:.3f}, {common_time[-1]:.3f}] s '
+        f'(duration {common_time[-1] - common_time[0]:.2f} s)',
+        fontsize=9, style='italic',
+    )
+    plt.tight_layout()
+    return fig
+
+def compute_pair_metrics(ref_series, act_series):
+    _, ref_p, act_p = interpolate_to_common_time(
+        ref_series['timestamps'], ref_series['positions'],
+        act_series['timestamps'], act_series['positions'],
+    )
+    pos_err = np.sqrt(np.sum((ref_p - act_p) ** 2, axis=1))
+    pos_rmse = float(np.sqrt(np.mean(pos_err ** 2)))
+    pos_max = float(np.max(pos_err))
+
+    _, ref_q, act_q = interpolate_quaternions_to_common_time(
+        ref_series['timestamps'], ref_series['quaternions'],
+        act_series['timestamps'], act_series['quaternions'],
+    )
+    dots = np.clip(np.abs(np.sum(ref_q * act_q, axis=1)), -1.0, 1.0)
+    ang_err = np.degrees(2.0 * np.arccos(dots))
+    ang_rmse = float(np.sqrt(np.mean(ang_err ** 2)))
+    ang_max = float(np.max(ang_err))
+
+    cross_track = compute_cross_track_metrics(ref_series['positions'], act_series['positions'])
+    dtw_total, dtw_norm, dtw_max = dtw_distance(ref_series['positions'], act_series['positions'])
+
+    return {
+        'pair_label': f"{ref_series['label']} vs {act_series['label']}",
+        'pos_rmse_mm': pos_rmse * 1000.0,
+        'pos_max_mm': pos_max * 1000.0,
+        'ang_rmse_deg': ang_rmse,
+        'ang_max_deg': ang_max,
+        'cross_track_mean_mm': cross_track['mean_mm'],
+        'cross_track_max_mm': cross_track['max_mm'],
+        'dtw_total_m': dtw_total,
+        'dtw_norm_mm': dtw_norm * 1000.0,
+        'dtw_max_mm': dtw_max * 1000.0,
+        'endpoint_pos_mm': float(pos_err[-1]) * 1000.0,
+        'endpoint_ang_deg': float(ang_err[-1]),
+    }
+
+def build_layer_pairs(series_list):
+    by_ch = {s['channel']: s for s in series_list}
+    pairs = []
+    if 'target' in by_ch and 'real' in by_ch:
+        pairs.append(('Total ', by_ch['target'], by_ch['real']))
+    if 'target' in by_ch and 'pred' in by_ch:
+        pairs.append(('MPC   ', by_ch['target'], by_ch['pred']))
+    if 'pred' in by_ch and 'real' in by_ch:
+        pairs.append(('Servo ', by_ch['pred'], by_ch['real']))
+    if 'cal' in by_ch and 'real' in by_ch:
+        pairs.append(('Total ', by_ch['cal'], by_ch['real']))
+    if 'cal' in by_ch and 'ik' in by_ch:
+        pairs.append(('IK    ', by_ch['cal'], by_ch['ik']))
+    if 'ik' in by_ch and 'real' in by_ch:
+        pairs.append(('Servo ', by_ch['ik'], by_ch['real']))
+    if not pairs and len(series_list) >= 2:
+        pairs.append(('Pair  ', series_list[0], series_list[-1]))
+        if len(series_list) == 3:
+            pairs.append(('Layer1', series_list[0], series_list[1]))
+            pairs.append(('Layer2', series_list[1], series_list[2]))
+    return pairs
+
+def _format_metric_lines(layer_metrics, include_geom=True):
+    lines = []
+    for role, m in layer_metrics:
+        if include_geom:
+            lines.append(
+                f"{role}({m['pair_label']}): "
+                f"RMSE {m['pos_rmse_mm']:.2f}mm/{m['ang_rmse_deg']:.2f}deg | "
+                f"CT {m['cross_track_mean_mm']:.2f}/{m['cross_track_max_mm']:.2f}mm | "
+                f"End {m['endpoint_pos_mm']:.2f}mm/{m['endpoint_ang_deg']:.2f}deg"
+            )
+        else:
+            lines.append(
+                f"{role}({m['pair_label']}): "
+                f"Ori RMSE {m['ang_rmse_deg']:.3f}deg | "
+                f"Max {m['ang_max_deg']:.3f}deg | "
+                f"End {m['endpoint_ang_deg']:.3f}deg"
+            )
+    return lines
+
+def _dir_has_raw_csv(path):
+    if not os.path.isdir(path):
+        return False
+    return any(
+        n.endswith('.csv') and n.startswith(RAW_PREFIXES)
+        for n in os.listdir(path)
+    )
+
+def _collect_existing_segments(session_dir):
+    found = {}
+    for mode in ('ocs2', 'movej'):
+        mode_dir = os.path.join(session_dir, mode)
+        if not os.path.isdir(mode_dir):
+            continue
+        segs = sorted(
+            os.path.join(mode_dir, d)
+            for d in os.listdir(mode_dir)
+            if os.path.isdir(os.path.join(mode_dir, d)) and _dir_has_raw_csv(os.path.join(mode_dir, d))
+        )
+        if segs:
+            found[mode] = segs
+    return found
+
+def _latest_mtime_in_segments(segments_by_mode):
+    latest = 0.0
+    for seg_dirs in segments_by_mode.values():
+        for seg_dir in seg_dirs:
+            for name in os.listdir(seg_dir):
+                if name.endswith('.csv'):
+                    latest = max(latest, os.path.getmtime(os.path.join(seg_dir, name)))
+    return latest
+
+def _find_time_segments(timestamps, gap_threshold_s):
+    if len(timestamps) < 2:
+        return []
+    ts = np.unique(timestamps)
+    if len(ts) < 2:
+        return []
+    breaks = np.where(np.diff(ts) > gap_threshold_s)[0]
+    starts = np.concatenate(([0], breaks + 1))
+    ends = np.concatenate((breaks, [len(ts) - 1]))
+    segments = []
+    for s_idx, e_idx in zip(starts, ends):
+        if e_idx > s_idx:
+            segments.append((float(ts[s_idx]), float(ts[e_idx])))
+    return segments
+
+def _format_segment_dirname(t_start, t_end, t0, used_names):
+    base = f"{max(0.0, t_start - t0):06.2f}s_{max(0.0, t_end - t0):06.2f}s"
+    name = base
+    suffix = 2
+    while name in used_names:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    used_names.add(name)
+    return name
+
+def preprocess_session(session_dir, gap_threshold_s=SEGMENT_GAP_THRESHOLD_S):
+    raw_files = sorted(
+        os.path.join(session_dir, n)
+        for n in os.listdir(session_dir)
+        if n.endswith('.csv') and n.startswith(RAW_PREFIXES)
+    )
+    existing = _collect_existing_segments(session_dir)
+    if not raw_files:
+        if existing:
+            print("检测到已完成预处理，直接复用现有分段目录。")
+        return existing
+
+    max_raw_mtime = max(os.path.getmtime(p) for p in raw_files)
+    if existing and _latest_mtime_in_segments(existing) >= max_raw_mtime:
+        print("检测到已完成预处理，直接复用现有分段目录。")
+        return existing
+
+    loaded = {}
+    t0 = None
+    for path in raw_files:
+        name = os.path.basename(path)
+        fieldnames, rows = _read_traj_csv_rows(path)
+        if not rows:
+            continue
+        ts = np.array(
+            [int(r['timestamp_sec']) + int(r['timestamp_nanosec']) * 1e-9 for r in rows],
+            dtype=float,
+        )
+        order = np.argsort(ts, kind='mergesort')
+        if not np.all(order == np.arange(len(ts))):
+            rows = [rows[i] for i in order]
+            ts = ts[order]
+        loaded[name] = (fieldnames, rows, ts)
+        first_t = float(ts[0])
+        t0 = first_t if t0 is None else min(t0, first_t)
+
+    if t0 is None:
+        return {}
+
+    for mode in ('ocs2', 'movej'):
+        mode_dir = os.path.join(session_dir, mode)
+        if os.path.isdir(mode_dir):
+            shutil.rmtree(mode_dir)
+
+    result = {}
+    for mode in ('ocs2', 'movej'):
+        anchor_ts_parts = []
+        for ch in MODE_ANCHORS[mode]:
+            for arm in ('left', 'right'):
+                key = f'{ch}_{arm}.csv'
+                if key in loaded:
+                    anchor_ts_parts.append(loaded[key][2])
+        if not anchor_ts_parts:
+            continue
+        all_anchor_ts = np.concatenate(anchor_ts_parts)
+        segments = _find_time_segments(all_anchor_ts, gap_threshold_s)
+        if not segments:
+            continue
+
+        mode_dir = os.path.join(session_dir, mode)
+        os.makedirs(mode_dir, exist_ok=True)
+        used_names = set()
+        seg_dirs = []
+        for t_start, t_end in segments:
+            seg_name = _format_segment_dirname(t_start, t_end, t0, used_names)
+            seg_dir = os.path.join(mode_dir, seg_name)
+            os.makedirs(seg_dir, exist_ok=True)
+            wrote_any = False
+            for ch in MODE_CHANNELS[mode]:
+                pad = REAL_SLICE_PADDING_S if ch == 'real' else 1e-6
+                for arm in ('left', 'right'):
+                    key = f'{ch}_{arm}.csv'
+                    if key not in loaded:
+                        continue
+                    fieldnames, rows, ts = loaded[key]
+                    mask = (ts >= t_start - pad) & (ts <= t_end + pad)
+                    if np.count_nonzero(mask) >= 2:
+                        out_csv = os.path.join(seg_dir, key)
+                        with open(out_csv, 'w', newline='', encoding='utf-8') as f:
+                            writer = csv.DictWriter(f, fieldnames=fieldnames)
+                            writer.writeheader()
+                            for row, keep in zip(rows, mask):
+                                if keep:
+                                    writer.writerow(row)
+                        wrote_any = True
+            if wrote_any:
+                seg_dirs.append(seg_dir)
+            else:
+                shutil.rmtree(seg_dir)
+        if seg_dirs:
+            result[mode] = seg_dirs
+        else:
+            shutil.rmtree(mode_dir)
+
+    print("已完成离线分段预处理：")
+    for mode, seg_dirs in result.items():
+        seg_names = ', '.join(os.path.basename(d) for d in seg_dirs)
+        print(f"  {mode}: {len(seg_dirs)} 段 [{seg_names}]")
+    return result
+
+def _load_segment_arm_series(seg_dir, mode, arm):
+    series_list = []
+    for ch in MODE_CHANNELS[mode]:
+        csv_path = os.path.join(seg_dir, f'{ch}_{arm}.csv')
+        if not os.path.isfile(csv_path):
+            continue
+        pos, quat, ts, _ = load_data_from_csv(csv_path, ch, align_motion_start=False)
+        if len(ts) < 2:
+            continue
+        series_list.append({
+            'channel': ch,
+            'label': CHANNEL_LABELS[ch],
+            'positions': pos,
+            'quaternions': quat,
+            'timestamps': ts,
+        })
+    return series_list
+
+def _available_arms_in_segment(seg_dir, mode):
+    arms = []
+    for arm in ('left', 'right'):
+        if len(_load_segment_arm_series(seg_dir, mode, arm)) >= 2:
+            arms.append(arm)
+    return arms
+
+def run_multi_comparison(series_list, out_dir, out_suffix, arm_label='', title_prefix='',
+                         save_png=True, close_figures=True):
+    cropped = crop_series_to_common_window(series_list)
+    layer_pairs = build_layer_pairs(cropped)
+    if not layer_pairs:
+        return None
+
+    layer_metrics = [(role, compute_pair_metrics(ref_s, act_s)) for role, ref_s, act_s in layer_pairs]
+    geom_lines = _format_metric_lines(layer_metrics, include_geom=True)
+    ori_lines = _format_metric_lines(layer_metrics, include_geom=False)
+
+    fig1 = plot_combined_3d_multi(cropped, arm_label=arm_label, title_prefix=title_prefix)
+    _annotate_metrics(fig1, geom_lines)
+
+    fig2 = plot_comparison_position_multi(cropped, arm_label=arm_label, title_prefix=title_prefix)
+    _annotate_metrics(fig2, geom_lines)
+
+    fig3 = plot_comparison_quaternion_multi(cropped, arm_label=arm_label, title_prefix=title_prefix)
+    _annotate_metrics(fig3, ori_lines)
+
+    if save_png:
+        fig1.savefig(os.path.join(out_dir, f'trajectory_combined_3d{out_suffix}.png'), dpi=150, bbox_inches='tight')
+        fig2.savefig(os.path.join(out_dir, f'position_comparison_aligned{out_suffix}.png'), dpi=150, bbox_inches='tight')
+        fig3.savefig(os.path.join(out_dir, f'quaternion_comparison_aligned{out_suffix}.png'), dpi=150, bbox_inches='tight')
+
+    if close_figures:
+        plt.close(fig1)
+        plt.close(fig2)
+        plt.close(fig3)
+
+    return layer_metrics
+
+def select_session():
+    record_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'record_data')
     if not os.path.isdir(record_root):
         print(f"未找到 record_data 目录: {record_root}")
         return None
     sessions = sorted(
-        (d for d in os.listdir(record_root)
-         if os.path.isdir(os.path.join(record_root, d))),
+        (d for d in os.listdir(record_root) if os.path.isdir(os.path.join(record_root, d))),
         reverse=True,
     )
     if not sessions:
@@ -704,250 +1242,176 @@ def select_session_and_steps():
     while True:
         choice = input(f"请选择会话 (1-{len(sessions)}): ").strip()
         if choice.isdigit() and 1 <= int(choice) <= len(sessions):
-            session_dir = os.path.join(record_root, sessions[int(choice) - 1])
-            break
+            return os.path.join(record_root, sessions[int(choice) - 1])
         print("无效选择，请重新输入。")
 
-    if _dir_has_traj_csv(session_dir):
-        return [session_dir]
-
-    steps = sorted(
-        d for d in os.listdir(session_dir)
-        if os.path.isdir(os.path.join(session_dir, d))
-    )
-    if not steps:
-        print(f"会话下无 step 子目录且无 CSV: {session_dir}")
-        return None
-
-    print("\n该会话下的 step 目录:")
-    print("  0. 全部 step（依次对比）")
-    for idx, name in enumerate(steps, start=1):
-        print(f"  {idx}. {name}")
+def _select_from_list(prompt_title, items):
+    if len(items) == 1:
+        print(f"\n{prompt_title}: {items[0]}（唯一选项，自动选中）")
+        return items[0]
+    print(f"\n{prompt_title}:")
+    for idx, item in enumerate(items, start=1):
+        print(f"  {idx}. {item}")
     while True:
-        choice = input(f"请选择 step (0-{len(steps)}): ").strip()
-        if choice == "0":
-            return [os.path.join(session_dir, s) for s in steps]
-        if choice.isdigit() and 1 <= int(choice) <= len(steps):
-            return [os.path.join(session_dir, steps[int(choice) - 1])]
+        choice = input(f"请选择 (1-{len(items)}): ").strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(items):
+            return items[int(choice) - 1]
         print("无效选择，请重新输入。")
 
-
-def _arm_label_from_suffix_or_files(out_suffix: str, cal_file: str, real_file: str) -> str:
-    """返回 'Left' / 'Right' / ''。优先 out_suffix，其次 CSV 文件名。"""
-    token = (out_suffix or "").lstrip("_").lower()
-    if token == "left":
-        return "Left"
-    if token == "right":
-        return "Right"
-    for path in (cal_file, real_file):
-        base = os.path.basename(path).lower()
-        if "_left" in base:
-            return "Left"
-        if "_right" in base:
-            return "Right"
-    return ""
-
-
-def select_arm():
-    """选择对比左臂、右臂还是两者，返回 'left'、'right' 或 'both'。"""
-    print("\n选择要对比的手臂:")
+def _select_arm_for_segment(available_arms):
+    if len(available_arms) == 1:
+        print(f"\n对比手臂: {available_arms[0]}（唯一可用，自动选中）")
+        return [available_arms[0]]
+    print("\n选择要动态展示的手臂:")
     print("  1. 左臂 (left)")
     print("  2. 右臂 (right)")
-    print("  3. 双臂 (both，左右各出一套图与统计)")
+    print("  3. 双臂 (both)")
     while True:
         choice = input("请选择 (1-3): ").strip()
-        if choice == "1":
-            return "left"
-        if choice == "2":
-            return "right"
-        if choice == "3":
-            return "both"
+        if choice == '1':
+            return ['left']
+        if choice == '2':
+            return ['right']
+        if choice == '3':
+            return ['left', 'right']
         print("无效选择，请重新输入。")
 
+def batch_generate_session_plots(segments_by_mode):
+    summary_rows = []
+    for mode, seg_dirs in segments_by_mode.items():
+        for seg_dir in seg_dirs:
+            seg_name = os.path.basename(seg_dir)
+            for arm in ('left', 'right'):
+                series_list = _load_segment_arm_series(seg_dir, mode, arm)
+                if len(series_list) < 2:
+                    continue
+                arm_label = 'Left' if arm == 'left' else 'Right'
+                title_prefix = f'[{mode.upper()} {seg_name}]'
+                layer_metrics = run_multi_comparison(
+                    series_list,
+                    out_dir=seg_dir,
+                    out_suffix=f'_{arm}',
+                    arm_label=arm_label,
+                    title_prefix=title_prefix,
+                    save_png=True,
+                    close_figures=True,
+                )
+                if layer_metrics:
+                    summary_rows.append((mode, seg_name, arm, seg_dir, layer_metrics))
 
-def select_ref_channel(run_dir, arm):
-    """在目录中选择参考通道：pred（MPC 预测）或 cal（IK 规划）。
-
-    返回 (ref_file, channel)，channel 为 'pred' 或 'cal'。
-    若两者都不存在，返回 (None, None)。
-    """
-    pred_file = os.path.join(run_dir, f"pred_{arm}.csv")
-    cal_file = os.path.join(run_dir, f"cal_{arm}.csv")
-    has_pred = os.path.isfile(pred_file)
-    has_cal = os.path.isfile(cal_file)
-    if has_pred and has_cal:
-        print("\n选择对比模式:")
-        print("  1. pred↔real  （MPC 预测偏差）")
-        print("  2. cal↔real   （IK 规划 vs 实际）")
-        while True:
-            choice = input("请选择 (1-2): ").strip()
-            if choice == "1":
-                return pred_file, "pred"
-            if choice == "2":
-                return cal_file, "cal"
-            print("无效选择，请重新输入。")
-    if has_pred:
-        return pred_file, "pred"
-    if has_cal:
-        return cal_file, "cal"
-    return None, None
-
-
-def run_comparison(cal_file, real_file, ref_channel, out_dir, out_suffix):
-    """对单条参考轨迹与 real 做一次对比：加载→统计→生成并保存三张图。
-
-    返回 True 表示成功（图已保存），False 表示失败（缺文件或异常）。
-    图窗不在此显示，由调用方在全部对比完成后统一 plt.show()。
-    """
-    # 参考通道对应的图例/统计标签：pred -> Predicted，其余（cal）-> Calculated
-    ref_label = 'Predicted' if ref_channel == 'pred' else 'Calculated'
-    try:
-        # 加载数据（pred/cal/real 同为 timestamped 列，复用同一读取逻辑）
-        print(f"\nLoading {ref_channel} data: {cal_file}")
-        cal_positions, cal_quaternions, cal_timestamps, cal_df = load_data_from_csv(
-            cal_file, ref_channel, align_motion_start=False)
-
-        print(f"Loading actual data: {real_file}")
-        real_positions, real_quaternions, real_timestamps, real_df = load_data_from_csv(
-            real_file, 'real', align_motion_start=False)
-
-        # 打印对比统计信息，并拿到贴合指标用于图上标注
-        metrics = print_comparison_statistics(
-            cal_positions, cal_quaternions, cal_timestamps,
-            real_positions, real_quaternions, real_timestamps,
-            ref_label=ref_label)
-
-        # 图上标注 Cross-track、DTW 与终点误差；完整 RMSE 等仅在终端打印
-        cross_track_line = (
-            f"Cross-track Mean {metrics['cross_track_mean_mm']:.2f} mm | "
-            f"Max {metrics['cross_track_max_mm']:.2f} mm"
-        )
-        dtw_line = (f"Shape DTW {metrics['dtw_norm_mm']:.2f} mm/step | "
-                    f"Max {metrics['dtw_max_mm']:.2f} mm")
-        endpoint_line = (f"Endpoint err  Pos {metrics['endpoint_pos_mm']:.2f} mm | "
-                         f"Ori {metrics['endpoint_ang_deg']:.3f} deg")
-
-        # 创建图表
-        print("\nGenerating comparison plots...")
-
-        # 输出文件路径（存到所选目录，文件名带手臂后缀，避免左右臂互相覆盖）
-        fig1_path = os.path.join(out_dir, f'trajectory_combined_3d{out_suffix}.png')
-        fig2_path = os.path.join(out_dir, f'position_comparison_aligned{out_suffix}.png')
-        fig3_path = os.path.join(out_dir, f'quaternion_comparison_aligned{out_suffix}.png')
-
-        arm_label = _arm_label_from_suffix_or_files(out_suffix, cal_file, real_file)
-
-        # 1. 合并3D轨迹对比图（两个轨迹在同一个坐标系）：总览，叠加全部指标
-        print("  Generating combined 3D trajectory comparison...")
-        fig1 = plot_combined_3d_trajectory(cal_positions, cal_quaternions, cal_timestamps,
-                                            real_positions, real_quaternions, real_timestamps,
-                                            ref_label=ref_label, arm_label=arm_label)
-        _annotate_metrics(fig1, [cross_track_line, dtw_line, endpoint_line])
-        fig1.savefig(fig1_path, dpi=150, bbox_inches='tight')
-        print(f"  Saved: {fig1_path}")
-
-        # 2. 位置对比图（时间对齐）：叠加 Cross-track + DTW + Endpoint
-        print("  Generating position comparison (time-aligned)...")
-        fig2 = plot_comparison_position(cal_timestamps, cal_positions,
-                                        real_timestamps, real_positions,
-                                        ref_label=ref_label, arm_label=arm_label)
-        _annotate_metrics(fig2, [cross_track_line, dtw_line, endpoint_line])
-        fig2.savefig(fig2_path, dpi=150, bbox_inches='tight')
-        print(f"  Saved: {fig2_path}")
-
-        # 3. 四元数对比图（时间对齐，使用 Slerp）：叠加姿态
-        print("  Generating quaternion comparison (time-aligned with Slerp)...")
-        fig3 = plot_comparison_quaternion(cal_timestamps, cal_quaternions,
-                                          real_timestamps, real_quaternions,
-                                          ref_label=ref_label, arm_label=arm_label)
-        _annotate_metrics(fig3, [dtw_line, endpoint_line])
-        fig3.savefig(fig3_path, dpi=150, bbox_inches='tight')
-        print(f"  Saved: {fig3_path}")
-
-        print(f"\n✅ [{out_suffix or 'result'}] plots generated successfully!")
-        return True
-
-    except FileNotFoundError:
-        print(f"❌ Error: File not found")
-        print(f"   Reference ({ref_channel}): {cal_file}")
-        print(f"   Actual: {real_file}")
-        return False
-    except Exception as e:
-        print(f"❌ Error: {e}")
-        import traceback
-        traceback.print_exc()
+    if not summary_rows:
+        print("\n❌ 没有可对比的有效轨迹段。")
         return False
 
+    print("\n" + "=" * 96)
+    print("全部时间段 PNG 已静默落盘，汇总指标如下:")
+    print("=" * 96)
+    for mode, seg_name, arm, seg_dir, layer_metrics in summary_rows:
+        print(f"\n[{mode.upper()} | {seg_name} | {arm}] -> {seg_dir}")
+        for role, m in layer_metrics:
+            print(
+                f"  {role} ({m['pair_label']:22s}) | "
+                f"Pos RMSE {m['pos_rmse_mm']:6.2f} mm (Max {m['pos_max_mm']:6.2f}) | "
+                f"Ori RMSE {m['ang_rmse_deg']:6.3f} deg (Max {m['ang_max_deg']:6.3f}) | "
+                f"CT {m['cross_track_mean_mm']:5.2f}/{m['cross_track_max_mm']:5.2f} mm | "
+                f"DTW {m['dtw_norm_mm']:5.2f} mm/step | "
+                f"End {m['endpoint_pos_mm']:5.2f} mm / {m['endpoint_ang_deg']:5.3f} deg"
+            )
+    return True
 
-def _resolve_arm_job(run_dir, arm):
-    """根据目录与单个手臂，解析出 (cal_file, real_file, ref_channel, out_suffix)。
+def interactive_show_loop(segments_by_mode):
+    modes = list(segments_by_mode.keys())
+    prompt = "\n是否需要动态展示某个时间段的三曲线图？(y/N): "
+    while True:
+        ans = input(prompt).strip().lower()
+        if ans not in ('y', 'yes'):
+            break
+        mode = _select_from_list("选择模式", modes)
+        seg_dirs = segments_by_mode[mode]
+        seg_names = [os.path.basename(d) for d in seg_dirs]
+        seg_name = _select_from_list(f"选择 {mode} 时间段", seg_names)
+        seg_dir = seg_dirs[seg_names.index(seg_name)]
+        available_arms = _available_arms_in_segment(seg_dir, mode)
+        if not available_arms:
+            print(f"⚠ {seg_dir} 下没有可对比的手臂数据。")
+            continue
+        arms = _select_arm_for_segment(available_arms)
+        shown = False
+        for arm in arms:
+            series_list = _load_segment_arm_series(seg_dir, mode, arm)
+            if len(series_list) < 2:
+                continue
+            arm_label = 'Left' if arm == 'left' else 'Right'
+            title_prefix = f'[{mode.upper()} {seg_name}]'
+            run_multi_comparison(
+                series_list,
+                out_dir=seg_dir,
+                out_suffix=f'_{arm}',
+                arm_label=arm_label,
+                title_prefix=title_prefix,
+                save_png=False,
+                close_figures=False,
+            )
+            shown = True
+        if shown:
+            print("Displaying interactive plots (close windows to continue)...")
+            plt.show()
+        prompt = "\n继续动态展示其他时间段？(y/N): "
 
-    缺参考文件或 real 文件时打印警告，返回 None 表示跳过该臂。
-    """
-    cal_file, ref_channel = select_ref_channel(run_dir, arm)
-    real_file = os.path.join(run_dir, f"real_{arm}.csv")
-    print(f"\n[{arm}]")
-    if cal_file is None:
-        print(f"  ⚠ 未找到 pred_{arm}.csv 或 cal_{arm}.csv，跳过")
-        return None
-    print(f"  {ref_channel}: {cal_file}")
-    print(f"  real: {real_file}")
-    if not os.path.isfile(real_file):
-        print(f"  ⚠ 未找到 {real_file}，跳过")
-        return None
-    return cal_file, real_file, ref_channel, f"_{arm}"
-
+def _infer_channel_from_path(file_path, default_channel):
+    base = os.path.basename(file_path).lower()
+    for ch in ('target', 'pred', 'cal', 'ik', 'real'):
+        if base.startswith(f'{ch}_') or base.startswith(ch):
+            return ch
+    return default_channel
 
 def main():
-    """主函数"""
-    # 优先走「选会话 → 选 step → 选手臂 → 选通道」；找不到 record_data 时回退手动输入路径
-    run_dirs = select_session_and_steps()
-
-    if run_dirs is not None:
-        arm = select_arm()
-        arms = ["left", "right"] if arm == "both" else [arm]
-        any_ok = False
-        for run_dir in run_dirs:
-            out_dir = run_dir
-            step_name = os.path.basename(run_dir)
-            print(f"\n对比目录: {run_dir}")
-            print(f"step: {step_name}")
-            print(f"对比手臂: {arm}")
-
-            jobs = []
-            for a in arms:
-                job = _resolve_arm_job(run_dir, a)
-                if job is not None:
-                    jobs.append(job)
-
-            if not jobs:
-                print(f"\n⚠ 跳过（无可对比数据）: {run_dir}")
-                continue
-
-            for cal_file, real_file, ref_channel, out_suffix in jobs:
-                any_ok = (
-                    run_comparison(cal_file, real_file, ref_channel, out_dir, out_suffix)
-                    or any_ok
-                )
-
-        if not any_ok:
-            print("\n❌ 没有可对比的数据。")
+    session_dir = select_session()
+    if session_dir is not None:
+        segments_by_mode = preprocess_session(session_dir)
+        if not segments_by_mode:
+            print(f"\n❌ 该会话下未找到可分段对比的轨迹 CSV: {session_dir}")
             return
-
-        print("\nDisplaying plots (close the windows to exit)...")
-        plt.show()
+        if batch_generate_session_plots(segments_by_mode):
+            interactive_show_loop(segments_by_mode)
     else:
-        # 手动输入路径的回退分支：仅单条对比
-        cal_file = prompt_file_path(
-            "Enter reference trajectory CSV path (pred or cal): ")
-        real_file = prompt_file_path("Enter actual trajectory CSV path: ")
-        out_dir = os.getcwd()
-        ref_channel = "cal"
-        base = os.path.basename(cal_file).lower()
-        if base.startswith("pred"):
-            ref_channel = "pred"
+        ref_file = prompt_file_path("Enter expected trajectory CSV path (target/cal/pred): ")
+        mid_raw = input("Enter middle solver CSV path (pred/ik, optional, Enter to skip): ").strip().strip('"').strip("'")
+        act_file = prompt_file_path("Enter actual trajectory CSV path (real): ")
+        paths = [
+            (ref_file, _infer_channel_from_path(ref_file, 'target')),
+        ]
+        if mid_raw:
+            mid_file = str(Path(mid_raw).expanduser())
+            paths.append((mid_file, _infer_channel_from_path(mid_file, 'pred')))
+        paths.append((act_file, _infer_channel_from_path(act_file, 'real')))
 
-        if run_comparison(cal_file, real_file, ref_channel, out_dir, ""):
+        series_list = []
+        for path, ch in paths:
+            pos, quat, ts, _ = load_data_from_csv(path, ch, align_motion_start=False)
+            series_list.append({
+                'channel': ch,
+                'label': CHANNEL_LABELS.get(ch, ch),
+                'positions': pos,
+                'quaternions': quat,
+                'timestamps': ts,
+            })
+        out_dir = os.getcwd()
+        metrics = run_multi_comparison(
+            series_list,
+            out_dir=out_dir,
+            out_suffix='',
+            save_png=True,
+            close_figures=False,
+        )
+        if metrics:
+            for role, m in metrics:
+                print(
+                    f"  {role} ({m['pair_label']}): "
+                    f"Pos RMSE {m['pos_rmse_mm']:.2f} mm, Ori RMSE {m['ang_rmse_deg']:.3f} deg, "
+                    f"CT {m['cross_track_mean_mm']:.2f}/{m['cross_track_max_mm']:.2f} mm, "
+                    f"End {m['endpoint_pos_mm']:.2f} mm / {m['endpoint_ang_deg']:.3f} deg"
+                )
             print("\nDisplaying plots (close the windows to exit)...")
             plt.show()
 
