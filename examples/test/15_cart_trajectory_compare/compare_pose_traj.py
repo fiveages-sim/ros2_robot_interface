@@ -116,12 +116,13 @@ CHANNEL_LABELS = {
     'real': 'Actual',
 }
 
+# Distinguish coincident traces by dash pattern as well as colour.
+_REFERENCE = dict(color='#1F3448', linestyle=(0, (6, 3)), linewidth=2.6)
+_SOLVER = dict(color='#7897B4', linestyle=(0, (1, 1.5)), linewidth=2.6)
 CHANNEL_STYLES = {
-    'target': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.0, 'alpha': 0.85},
-    'cal': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.0, 'alpha': 0.85},
-    'pred': {'color': '#2ca02c', 'linestyle': '-.', 'linewidth': 1.8, 'alpha': 0.85},
-    'ik': {'color': '#2ca02c', 'linestyle': '-.', 'linewidth': 1.8, 'alpha': 0.85},
-    'real': {'color': '#d62728', 'linestyle': '--', 'linewidth': 1.8, 'alpha': 0.85},
+    'target': _REFERENCE, 'cal': _REFERENCE,
+    'pred': _SOLVER, 'ik': _SOLVER,
+    'real': dict(color='#D1495B', linestyle='-', linewidth=1.25),
 }
 
 MODE_CHANNELS = {
@@ -729,14 +730,29 @@ def compute_and_print_error_metrics(cal_positions, cal_quaternions, cal_timestam
 
 
 def _annotate_metrics(fig, lines):
-    """在图右上角叠加一个指标文本框，lines 为字符串列表。"""
+    """Keep the RMSE table in the header, independent of data zoom and export DPI."""
     fig.text(
-        0.98, 0.98, "\n".join(lines),
-        fontsize=10, family='monospace',
-        va='top', ha='right',
-        bbox=dict(boxstyle='round', facecolor='lightyellow',
-                  edgecolor='gray', alpha=0.9),
+        .966, .955, '\n'.join(lines), ha='right', va='top', multialignment='left',
+        family='DejaVu Sans Mono', fontsize=10, linespacing=1.35, color='#1F3448',
+        bbox=dict(boxstyle='round,pad=0.65', facecolor='#F0F5FA', edgecolor='none'),
     )
+    base_w, base_h = fig.get_size_inches()
+    legend = fig.legends[0]
+    labels = [*fig.texts, *legend.get_texts()]
+    for ax in fig.axes:
+        for axis in (ax.xaxis, ax.yaxis, getattr(ax, 'zaxis', None)):
+            if axis is not None:
+                labels.extend([axis.label, axis.offsetText, *axis.get_ticklabels()])
+    sizes = [(label, label.get_fontsize()) for label in labels]
+
+    def resize(event):
+        w, h = fig.get_size_inches()
+        scale = min(w / base_w, h / base_h)
+        for label, size in sizes:
+            label.set_fontsize(size * scale)
+        event.canvas.draw_idle()
+
+    fig.canvas.mpl_connect('resize_event', resize)
 
 
 def print_comparison_statistics(cal_positions, cal_quaternions, cal_timestamps,
@@ -784,153 +800,99 @@ def print_comparison_statistics(cal_positions, cal_quaternions, cal_timestamps,
         ref_label=ref_label,
     )
 
-def _channel_style(channel):
-    return CHANNEL_STYLES.get(
-        channel,
-        {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 1.8, 'alpha': 0.85},
-    )
+def _trajectory_header(fig, series, title, arm, prefix, spatial=False):
+    heading = f'{title}  ·  {arm} arm' if arm else title
+    fig.text(.046, .958, heading, va='top', weight='bold', fontsize=15, color='#1F3448')
+    if prefix:
+        fig.text(.046, .907, prefix.strip('[]'), va='top', fontsize=10, color='#526A80')
+    handles = [Line2D([], [], label=s['label'], **CHANNEL_STYLES[s['channel']])
+               for s in series]
+    if spatial:
+        for marker, label in [('o', 'Start'), ('s', 'End')]:
+            handles.append(Line2D([], [], marker=marker, color='#425A70', lw=0,
+                                  markersize=6, label=label))
+    fig.legend(handles=handles, loc='upper left', bbox_to_anchor=(.046, .866),
+               ncol=3, frameon=False, borderaxespad=0, borderpad=0,
+               columnspacing=1.1, handlelength=2.6, handletextpad=.5, fontsize=10)
+
 
 def plot_combined_3d_multi(series_list, arm_label='', title_prefix=''):
-    arm_tag = f' [{arm_label}]' if arm_label else ''
-    fig = plt.figure(figsize=(14, 10))
+    fig = plt.figure(figsize=(10, 7.5))
+    _trajectory_header(fig, series_list, '3D trajectory', arm_label, title_prefix, spatial=True)
     ax = fig.add_subplot(111, projection='3d')
-
-    all_positions = np.vstack([s['positions'] for s in series_list])
-    extent = float(np.ptp(all_positions, axis=0).max())
-    arrow_length = float(np.clip(0.08 * max(extent, 1e-6), 0.002, 0.05))
-
-    legend_elements = []
+    fig.subplots_adjust(left=.02, right=.98, bottom=.10, top=.80)
+    positions = np.vstack([s['positions'] for s in series_list])
+    low, high = positions.min(axis=0), positions.max(axis=0)
+    radius = max(.58 * max(high - low), 1e-4)
+    length = min(.14 * radius, .05)
     for s in series_list:
-        st = _channel_style(s['channel'])
+        style = CHANNEL_STYLES[s['channel']]
         pos = s['positions']
-        quat = s['quaternions']
-        lbl = s['label']
-        ax.plot(
-            pos[:, 0], pos[:, 1], pos[:, 2],
-            color=st['color'], linestyle=st['linestyle'],
-            linewidth=st['linewidth'], alpha=st['alpha'],
-        )
-        ax.scatter(
-            *pos[0], color=st['color'], s=130, marker='o',
-            edgecolors='black', linewidth=1.5,
-        )
-        ax.scatter(
-            *pos[-1], color=st['color'], s=130, marker='s',
-            edgecolors='black', linewidth=1.5,
-        )
-        step = max(1, len(pos) // 20)
-        for i in range(0, len(pos), step):
-            p = pos[i]
-            rot = R.from_quat(quat[i])
-            for axis_vec in ([arrow_length, 0, 0], [0, arrow_length, 0], [0, 0, arrow_length]):
-                d = rot.apply(axis_vec)
-                ax.quiver(
-                    p[0], p[1], p[2], d[0], d[1], d[2],
-                    color=st['color'], arrow_length_ratio=0.1, alpha=0.5, linewidth=1,
-                )
-        legend_elements.append(
-            Line2D([0], [0], color=st['color'], lw=st['linewidth'],
-                   linestyle=st['linestyle'], label=f'{lbl}{arm_tag}')
-        )
+        ax.plot(*pos.T, **style)
+        for point, marker in [(pos[0], 'o'), (pos[-1], 's')]:
+            ax.scatter(*point, color=style['color'], s=45, marker=marker,
+                       edgecolors='white', linewidth=.7)
+        # Draw evenly sampled local frames without covering the path.
+        idx = np.linspace(0, len(pos) - 1, min(len(pos), 12), dtype=int)
+        frames = R.from_quat(s['quaternions'][idx]).as_matrix() * length
+        for direction in frames.transpose(2, 0, 1):
+            ax.quiver(*pos[idx].T, *direction.T, color=style['color'],
+                      arrow_length_ratio=.22, alpha=.55, linewidth=.85)
 
-    legend_elements.extend([
-        Line2D([0], [0], color='gray', marker='o', lw=0, markersize=8, label='Start'),
-        Line2D([0], [0], color='gray', marker='s', lw=0, markersize=8, label='End'),
-    ])
-    ax.legend(handles=legend_elements, loc='upper left', fontsize=9)
-    ax.set_xlabel('X (m)', fontsize=12)
-    ax.set_ylabel('Y (m)', fontsize=12)
-    ax.set_zlabel('Z (m)', fontsize=12)
-
-    names = ' / '.join(s['label'] for s in series_list)
-    prefix = f'{title_prefix} ' if title_prefix else ''
-    ax.set_title(f'{prefix}[{arm_label}] 3D Trajectory: {names}' if arm_label else f'{prefix}3D Trajectory: {names}', fontsize=13)
+    ax.set_box_aspect((1, 1, 1))
+    ax.set_proj_type('ortho')
     ax.view_init(elev=20, azim=45)
-
-    max_range = max(extent / 2.0, 1e-4)
-    mid = np.mean(all_positions, axis=0)
-    ax.set_xlim(mid[0] - max_range, mid[0] + max_range)
-    ax.set_ylim(mid[1] - max_range, mid[1] + max_range)
-    ax.set_zlim(mid[2] - max_range, mid[2] + max_range)
-    ax.grid(True, alpha=0.3)
-    plt.tight_layout()
+    for axis, name, mid, limits in zip(
+            (ax.xaxis, ax.yaxis, ax.zaxis), 'XYZ', (low + high) / 2,
+            (ax.set_xlim, ax.set_ylim, ax.set_zlim)):
+        limits(mid - radius, mid + radius)
+        axis.set_pane_color((.96, .97, .98, .55))
+        axis.set_label_text(f'{name} (m)', color='#1F3448', fontsize=11)
+        axis.set_major_locator(plt.MaxNLocator(5))
+    ax.tick_params(colors='#465D71', labelsize=9)
+    ax.grid(False)
     return fig
+
+
+def _component_plot(series, arm, prefix, *, orientation):
+    if orientation:
+        time, values = interpolate_series_quaternions(series)
+        names = [r'$q_x$', r'$q_y$', r'$q_z$', r'$q_w$']
+        title = 'Orientation'
+    else:
+        time, values = interpolate_series_positions(series)
+        names = ['X (m)', 'Y (m)', 'Z (m)']
+        title = 'Position'
+    fig, axes = plt.subplots(len(names), 1, figsize=(10, 9 if orientation else 7.5),
+                             sharex=True)
+    _trajectory_header(fig, series, title, arm, prefix)
+    fig.subplots_adjust(left=.15, right=.965, top=.79, bottom=.135, hspace=.42)
+    for i, (ax, name) in enumerate(zip(axes, names)):
+        for s, data in zip(series, values):
+            ax.plot(time - time[0], data[:, i], **CHANNEL_STYLES[s['channel']])
+        ax.spines[['top', 'right']].set_visible(False)
+        ax.spines[['left', 'bottom']].set_color('#94A6B6')
+        ax.tick_params(direction='out', colors='#465D71', labelsize=10)
+        ax.set_ylabel(name, fontsize=12, color='#1F3448')
+        ax.yaxis.set_major_locator(plt.MaxNLocator(4))
+        ax.margins(x=.008, y=.11)
+        ax.text(-.13, 1.16, f'({chr(97+i)})', transform=ax.transAxes, va='top',
+                weight='bold', color='#1F3448')
+    axes[-1].set_xlabel('Elapsed time (s)', fontsize=11)
+    fig.align_ylabels()
+    fig.text(.965, .023, f'Absolute time  {time[0]:.3f} – {time[-1]:.3f} s'
+             f'    /    Duration  {time[-1]-time[0]:.2f} s',
+             fontsize=9, ha='right', color='#526A80')
+    return fig
+
 
 def plot_comparison_position_multi(series_list, arm_label='', title_prefix=''):
-    arm_tag = f' [{arm_label}]' if arm_label else ''
-    common_time, interp_list = interpolate_series_positions(series_list)
-    rel_time = common_time - common_time[0]
-    fig, axes = plt.subplots(3, 1, figsize=(14, 10), sharex=True)
-    axis_names = ['X', 'Y', 'Z']
-    prefix = f'{title_prefix} ' if title_prefix else ''
+    return _component_plot(series_list, arm_label, title_prefix, orientation=False)
 
-    for i, (ax, axis_name) in enumerate(zip(axes, axis_names)):
-        for s, pos_interp in zip(series_list, interp_list):
-            st = _channel_style(s['channel'])
-            ax.plot(
-                rel_time, pos_interp[:, i],
-                color=st['color'], linestyle=st['linestyle'],
-                linewidth=st['linewidth'], alpha=st['alpha'],
-                label=f"{s['label']} {axis_name}{arm_tag}",
-            )
-        ax.set_ylabel(f'{axis_name} Position (m)')
-        ax.grid(True, alpha=0.3)
-        ax.legend(loc='upper left', fontsize=9)
-        if i == 0:
-            ax.set_title(
-                f'{prefix}[{arm_label}] Position vs Time (Time-aligned)'
-                if arm_label else f'{prefix}Position vs Time (Time-aligned)',
-                fontsize=13,
-            )
-        if i == 2:
-            ax.set_xlabel('Elapsed Time in Segment (s)')
-
-    fig.text(
-        0.02, 0.01,
-        f'Common abs time: [{common_time[0]:.3f}, {common_time[-1]:.3f}] s '
-        f'(duration {common_time[-1] - common_time[0]:.2f} s)',
-        fontsize=9, style='italic',
-    )
-    plt.tight_layout()
-    return fig
 
 def plot_comparison_quaternion_multi(series_list, arm_label='', title_prefix=''):
-    arm_tag = f' [{arm_label}]' if arm_label else ''
-    common_time, interp_list = interpolate_series_quaternions(series_list)
-    rel_time = common_time - common_time[0]
-    fig, axes = plt.subplots(4, 1, figsize=(14, 12), sharex=True)
-    quat_names = ['qx', 'qy', 'qz', 'qw']
-    prefix = f'{title_prefix} ' if title_prefix else ''
+    return _component_plot(series_list, arm_label, title_prefix, orientation=True)
 
-    for i, (ax, q_name) in enumerate(zip(axes, quat_names)):
-        for s, quat_interp in zip(series_list, interp_list):
-            st = _channel_style(s['channel'])
-            ax.plot(
-                rel_time, quat_interp[:, i],
-                color=st['color'], linestyle=st['linestyle'],
-                linewidth=st['linewidth'], alpha=st['alpha'],
-                label=f"{s['label']} {q_name}{arm_tag}",
-            )
-        ax.set_ylabel(q_name)
-        ax.grid(True, alpha=0.3)
-        ax.legend(loc='upper left', fontsize=9)
-        if i == 0:
-            ax.set_title(
-                f'{prefix}[{arm_label}] Quaternion vs Time (Time-aligned)'
-                if arm_label else f'{prefix}Quaternion vs Time (Time-aligned)',
-                fontsize=13,
-            )
-        if i == 3:
-            ax.set_xlabel('Elapsed Time in Segment (s)')
-
-    fig.text(
-        0.02, 0.01,
-        f'Common abs time: [{common_time[0]:.3f}, {common_time[-1]:.3f}] s '
-        f'(duration {common_time[-1] - common_time[0]:.2f} s)',
-        fontsize=9, style='italic',
-    )
-    plt.tight_layout()
-    return fig
 
 def compute_pair_metrics(ref_series, act_series):
     _, ref_p, act_p = interpolate_to_common_time(
@@ -991,25 +953,19 @@ def build_layer_pairs(series_list):
     return pairs
 
 def _format_metric_lines(layer_metrics, include_geom=True):
-    lines = []
+    rows = [f"{'RMSE':<7}{'Comparison':<23}" +
+            (' Pos (mm)' if include_geom else '') + ' Ori (°)']
     for role, m in layer_metrics:
-        if include_geom:
-            lines.append(
-                f"{role}({m['pair_label']}): "
-                f"Pos RMSE {m['pos_rmse_mm']:.2f} mm | Ori RMSE {m['ang_rmse_deg']:.3f} deg"
-            )
-        else:
-            lines.append(
-                f"{role}({m['pair_label']}): "
-                f"Ori RMSE {m['ang_rmse_deg']:.3f} deg"
-            )
-    return lines
+        position = f"{m['pos_rmse_mm']:9.2f}" if include_geom else ''
+        rows.append(f"{role:<7}{m['pair_label']:<23}{position}{m['ang_rmse_deg']:8.3f}")
+    return rows
+
 
 def _dir_has_raw_csv(path):
     if not os.path.isdir(path):
         return False
     return any(
-        n.endswith('.csv') and n.startswith(RAW_PREFIXES)
+        n.endswith('.csv') and n.startswith(RAW_PREFIXES) and os.path.isfile(os.path.join(path, n))
         for n in os.listdir(path)
     )
 
@@ -1208,9 +1164,9 @@ def run_multi_comparison(series_list, out_dir, out_suffix, arm_label='', title_p
     _annotate_metrics(fig3, ori_lines)
 
     if save_png:
-        fig1.savefig(os.path.join(out_dir, f'trajectory_combined_3d{out_suffix}.png'), dpi=150, bbox_inches='tight')
-        fig2.savefig(os.path.join(out_dir, f'position_comparison_aligned{out_suffix}.png'), dpi=150, bbox_inches='tight')
-        fig3.savefig(os.path.join(out_dir, f'quaternion_comparison_aligned{out_suffix}.png'), dpi=150, bbox_inches='tight')
+        fig1.savefig(os.path.join(out_dir, f'trajectory_combined_3d{out_suffix}.png'), dpi=240)
+        fig2.savefig(os.path.join(out_dir, f'position_comparison_aligned{out_suffix}.png'), dpi=240)
+        fig3.savefig(os.path.join(out_dir, f'quaternion_comparison_aligned{out_suffix}.png'), dpi=240)
 
     if close_figures:
         plt.close(fig1)
@@ -1220,26 +1176,39 @@ def run_multi_comparison(series_list, out_dir, out_suffix, arm_label='', title_p
     return layer_metrics
 
 def select_session():
-    record_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'record_data')
-    if not os.path.isdir(record_root):
-        print(f"未找到 record_data 目录: {record_root}")
-        return None
-    sessions = sorted(
-        (d for d in os.listdir(record_root) if os.path.isdir(os.path.join(record_root, d))),
-        reverse=True,
-    )
-    if not sessions:
-        print(f"record_data 下没有子目录: {record_root}")
+    """逐层选择实验目录，遇到原始轨迹 CSV 即停止，不进入预处理生成的子目录。"""
+    root = Path(__file__).resolve().parent / 'record_data'
+    if not root.is_dir():
+        print(f"未找到 record_data 目录: {root}")
         return None
 
-    print("\n可用的录制会话（record_data 下）:")
-    for idx, name in enumerate(sessions, start=1):
-        print(f"  {idx}. {name}")
-    while True:
-        choice = input(f"请选择会话 (1-{len(sessions)}): ").strip()
-        if choice.isdigit() and 1 <= int(choice) <= len(sessions):
-            return os.path.join(record_root, sessions[int(choice) - 1])
-        print("无效选择，请重新输入。")
+    current = root
+    while not _dir_has_raw_csv(current):
+        children = sorted((p for p in current.iterdir() if p.is_dir()), reverse=True)
+        if not children:
+            print(f"未找到有效轨迹 CSV 或子目录: {current}")
+            if current == root:
+                return None
+            current = current.parent
+            continue
+
+        print(f"\n当前目录: {current.relative_to(root.parent)}")
+        for idx, child in enumerate(children, start=1):
+            print(f"  {idx}. {child.name}")
+        if current != root:
+            print("  0. 返回上一级")
+        while True:
+            choice = input("请选择目录编号: ").strip()
+            if choice == '0' and current != root:
+                current = current.parent
+                break
+            if choice.isdecimal() and 1 <= int(choice) <= len(children):
+                current = children[int(choice) - 1]
+                break
+            print("无效选择，请重新输入。")
+
+    return str(current)
+
 
 def _select_from_list(prompt_title, items):
     if len(items) == 1:
