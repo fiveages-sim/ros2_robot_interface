@@ -42,9 +42,9 @@ def detect_configuration(
 
     if "/right_target" in topic_names or "/right_current_pose" in topic_names:
         is_dual_arm = True
-        if "/right_current_pose" in topic_names:
+        if config.right_end_effector_pose_topic is None:
             config.right_end_effector_pose_topic = "/right_current_pose"
-        if "/right_target" in topic_names:
+        if config.right_end_effector_target_topic is None:
             config.right_end_effector_target_topic = "/right_target"
     # Joint-only dual-arm stacks may not expose right Cartesian targets.
     # Fall back to right arm MoveJ topics so coordinated joint commands can
@@ -163,12 +163,27 @@ def detect_configuration(
         config.head_target_topic = "/head_target"
         logger.info("Detected head target topic: /head_target")
 
+    if config.head_current_pose_topic is None and "/head_current_pose" in topic_names:
+        config.head_current_pose_topic = "/head_current_pose"
+        logger.info("Detected head current pose topic: /head_current_pose")
+
     if (
         config.head_current_target_pose_topic is None
         and "/head_current_target" in topic_names
     ):
         config.head_current_target_pose_topic = "/head_current_target"
         logger.info("Detected head current target pose topic: /head_current_target")
+
+    if config.base_target_topic is None and "/base_target" in topic_names:
+        config.base_target_topic = "/base_target"
+        logger.info("Detected base target topic: /base_target")
+
+    if (
+        config.base_current_target_pose_topic is None
+        and "/base_current_target" in topic_names
+    ):
+        config.base_current_target_pose_topic = "/base_current_target"
+        logger.info("Detected base current target pose topic: /base_current_target")
 
     if "/body_joint_controller/waist_lifting_pose_relative" in topic_names:
         config.waist_lifting_pose_relative_topic = "/body_joint_controller/waist_lifting_pose_relative"

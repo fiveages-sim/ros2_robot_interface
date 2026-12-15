@@ -502,6 +502,26 @@ class ConnectionMixin:
                 if node_ns
                 else "/head_target"
             )
+        if self.is_wbc and self.config.head_current_pose_topic is None:
+            self.config.head_current_pose_topic = (
+                to_node_relative_topic("/head_current_pose", node_ns)
+                if node_ns
+                else "/head_current_pose"
+            )
+
+        if self.config.head_current_pose_topic:
+            self.head_current_pose_sub = self.robot_node.create_subscription(
+                PoseStamped,
+                self.config.head_current_pose_topic,
+                self._head_current_pose_callback,
+                10,
+            )
+            logger.info(
+                "✅ Subscribed to {} for head pose tracking".format(
+                    self.config.head_current_pose_topic
+                )
+            )
+
         if self.is_wbc and self.config.head_current_target_pose_topic is None:
             self.config.head_current_target_pose_topic = (
                 to_node_relative_topic("/head_current_target", node_ns)
@@ -541,6 +561,44 @@ class ConnectionMixin:
             logger.info(
                 f"Created head target publishers: {self.config.head_target_topic} "
                 "(+ /relative, /stamped, /twist, /twist/stamped)"
+            )
+
+        if self.is_wbc and self.config.base_target_topic is None:
+            self.config.base_target_topic = (
+                to_node_relative_topic("/base_target", node_ns)
+                if node_ns
+                else "/base_target"
+            )
+        if self.is_wbc and self.config.base_current_target_pose_topic is None:
+            self.config.base_current_target_pose_topic = (
+                to_node_relative_topic("/base_current_target", node_ns)
+                if node_ns
+                else "/base_current_target"
+            )
+
+        if self.config.base_current_target_pose_topic:
+            self.base_current_target_pose_sub = self.robot_node.create_subscription(
+                PoseStamped,
+                self.config.base_current_target_pose_topic,
+                self._base_current_target_pose_callback,
+                10,
+            )
+            logger.info(
+                "✅ Subscribed to {} for base target pose tracking".format(
+                    self.config.base_current_target_pose_topic
+                )
+            )
+
+        if self.config.base_target_topic:
+            self.base_target_pub = self.robot_node.create_publisher(
+                Pose, self.config.base_target_topic, 10
+            )
+            self.base_target_stamped_pub = self.robot_node.create_publisher(
+                PoseStamped, f"{self.config.base_target_topic}/stamped", 10
+            )
+            logger.info(
+                f"Created base target publishers: {self.config.base_target_topic} "
+                "(+ /stamped)"
             )
 
     def _create_action_clients(self) -> None:
@@ -992,8 +1050,10 @@ class ConnectionMixin:
             "robot_description_sub",
             "body_current_target_sub",
             "body_current_pose_sub",
+            "head_current_pose_sub",
             "head_current_target_pose_sub",
             "body_current_target_pose_sub",
+            "base_current_target_pose_sub",
             "body_target_relative_pub",
             "body_target_pub",
             "body_target_stamped_pub",
@@ -1004,13 +1064,19 @@ class ConnectionMixin:
             "head_target_stamped_pub",
             "head_target_twist_pub",
             "head_target_twist_stamped_pub",
+            "base_target_pub",
+            "base_target_stamped_pub",
         )
         self.body_current_pose = None
         self.body_current_pose_frame_id = None
         self.body_current_target_pose = None
         self.body_current_target_pose_frame_id = None
+        self.head_current_pose = None
+        self.head_current_pose_frame_id = None
         self.head_current_target_pose = None
         self.head_current_target_pose_frame_id = None
+        self.base_current_target_pose = None
+        self.base_current_target_pose_frame_id = None
 
         self._destroy_named(
             "wbc_state_sub",
@@ -1081,6 +1147,8 @@ class ConnectionMixin:
 
         self.latest_joint_state = None
         self.latest_categorized_joint_state = None
+        if hasattr(self, "_joint_history") and self._joint_history is not None:
+            self._joint_history.clear()
         self.wbc_state = None
         self.wbc_capability = None
         logger.info("Disconnected from ROS 2 robot interface")

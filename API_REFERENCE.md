@@ -1427,6 +1427,52 @@ interface.send_body_target_stamped("base_link", target)
 - 未检测到 topic 时 `logger.warning` 后返回，不抛异常
 - 发布前清空 `head_current_target_pose`
 
+#### `send_base_target(pose: Pose) -> None`
+
+**功能：** 发送底盘平面绝对位姿目标（控制器 `base_frame` 下，立即生效、不插值）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`config.base_target_topic`（自动检测 `/base_target`）
+- 消息：`geometry_msgs/msg/Pose`（控制器只读取 `x`、`y`、`yaw`）
+- 隐式 FSM / 模式：切到 OCS2；若 `wbc_capability` 报告 `base_tracking_enabled=False` 则告警跳过，否则经 `/mode_command` 切到 `BASE_TRACK`（已是该模式则不重复发）
+- 到位依赖：`/base_current_target`（`base_current_target_pose_topic`）与 TF（`base_marker_link_name`）
+
+**参数：**
+- `pose` (`Pose`): 目标位姿，位于控制器 `base_frame` 下
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_target_stamped(frame_id: str = "", pose: Optional[Pose] = None) -> None`
+
+**功能：** 发送带坐标系信息的底盘平面绝对位姿目标（`PoseStamped`）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`{config.base_target_topic}/stamped`（即 `/base_target/stamped`）
+- 消息：`geometry_msgs/msg/PoseStamped`
+- 隐式 FSM / 模式：切到 OCS2 并切换至 `BASE_TRACK`
+- 到位依赖：`/base_current_target` 与 TF（`base_marker_link_name`）
+
+**参数：**
+- `frame_id` (`str`): 目标位姿所在坐标系
+- `pose` (`Optional[Pose]`): 目标位姿；必须提供，否则抛 `ValueError`
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_pose_2d(x: float, y: float, yaw: float, *, frame_id: str = "", stamped: bool = True) -> None`
+
+**功能：** 按平面坐标 `(x, y, yaw)` 发送底盘目标位姿（`z=0`，纯 yaw 四元数）。
+
+**参数：**
+- `x` (`float`): X 位置（米）
+- `y` (`float`): Y 位置（米）
+- `yaw` (`float`): 偏航角（弧度）
+- `frame_id` (`str`): 目标所在坐标系（默认 `""`）
+- `stamped` (`bool`): 为 `True` 时发布 `/base_target/stamped`，否则发布 `/base_target`
+
 #### `send_head_target_stamped(frame_id: str = "", pose: Optional[Pose] = None) -> None`
 
 **功能：** 发送带坐标系信息的 head 绝对位姿目标（PoseStamped）。
@@ -1443,6 +1489,52 @@ interface.send_body_target_stamped("base_link", target)
 **说明：**
 - 未检测到 topic 时 `logger.warning` 后返回，不抛异常
 - 发布前清空 `head_current_target_pose`
+
+#### `send_base_target(pose: Pose) -> None`
+
+**功能：** 发送底盘平面绝对位姿目标（控制器 `base_frame` 下，立即生效、不插值）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`config.base_target_topic`（自动检测 `/base_target`）
+- 消息：`geometry_msgs/msg/Pose`（控制器只读取 `x`、`y`、`yaw`）
+- 隐式 FSM / 模式：切到 OCS2；若 `wbc_capability` 报告 `base_tracking_enabled=False` 则告警跳过，否则经 `/mode_command` 切到 `BASE_TRACK`（已是该模式则不重复发）
+- 到位依赖：`/base_current_target`（`base_current_target_pose_topic`）与 TF（`base_marker_link_name`）
+
+**参数：**
+- `pose` (`Pose`): 目标位姿，位于控制器 `base_frame` 下
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_target_stamped(frame_id: str = "", pose: Optional[Pose] = None) -> None`
+
+**功能：** 发送带坐标系信息的底盘平面绝对位姿目标（`PoseStamped`）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`{config.base_target_topic}/stamped`（即 `/base_target/stamped`）
+- 消息：`geometry_msgs/msg/PoseStamped`
+- 隐式 FSM / 模式：切到 OCS2 并切换至 `BASE_TRACK`
+- 到位依赖：`/base_current_target` 与 TF（`base_marker_link_name`）
+
+**参数：**
+- `frame_id` (`str`): 目标位姿所在坐标系
+- `pose` (`Optional[Pose]`): 目标位姿；必须提供，否则抛 `ValueError`
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_pose_2d(x: float, y: float, yaw: float, *, frame_id: str = "", stamped: bool = True) -> None`
+
+**功能：** 按平面坐标 `(x, y, yaw)` 发送底盘目标位姿（`z=0`，纯 yaw 四元数）。
+
+**参数：**
+- `x` (`float`): X 位置（米）
+- `y` (`float`): Y 位置（米）
+- `yaw` (`float`): 偏航角（弧度）
+- `frame_id` (`str`): 目标所在坐标系（默认 `""`）
+- `stamped` (`bool`): 为 `True` 时发布 `/base_target/stamped`，否则发布 `/base_target`
 
 #### `send_head_relative(dx, dy, dz, droll=0.0, dpitch=0.0, dyaw=0.0, frame_id="") -> None`
 
@@ -1462,6 +1554,52 @@ interface.send_body_target_stamped("base_link", target)
 - 未检测到 topic 时 `logger.warning` 后返回，不抛异常
 - 发布前清空 `head_current_target_pose`
 
+#### `send_base_target(pose: Pose) -> None`
+
+**功能：** 发送底盘平面绝对位姿目标（控制器 `base_frame` 下，立即生效、不插值）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`config.base_target_topic`（自动检测 `/base_target`）
+- 消息：`geometry_msgs/msg/Pose`（控制器只读取 `x`、`y`、`yaw`）
+- 隐式 FSM / 模式：切到 OCS2；若 `wbc_capability` 报告 `base_tracking_enabled=False` 则告警跳过，否则经 `/mode_command` 切到 `BASE_TRACK`（已是该模式则不重复发）
+- 到位依赖：`/base_current_target`（`base_current_target_pose_topic`）与 TF（`base_marker_link_name`）
+
+**参数：**
+- `pose` (`Pose`): 目标位姿，位于控制器 `base_frame` 下
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_target_stamped(frame_id: str = "", pose: Optional[Pose] = None) -> None`
+
+**功能：** 发送带坐标系信息的底盘平面绝对位姿目标（`PoseStamped`）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`{config.base_target_topic}/stamped`（即 `/base_target/stamped`）
+- 消息：`geometry_msgs/msg/PoseStamped`
+- 隐式 FSM / 模式：切到 OCS2 并切换至 `BASE_TRACK`
+- 到位依赖：`/base_current_target` 与 TF（`base_marker_link_name`）
+
+**参数：**
+- `frame_id` (`str`): 目标位姿所在坐标系
+- `pose` (`Optional[Pose]`): 目标位姿；必须提供，否则抛 `ValueError`
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_pose_2d(x: float, y: float, yaw: float, *, frame_id: str = "", stamped: bool = True) -> None`
+
+**功能：** 按平面坐标 `(x, y, yaw)` 发送底盘目标位姿（`z=0`，纯 yaw 四元数）。
+
+**参数：**
+- `x` (`float`): X 位置（米）
+- `y` (`float`): Y 位置（米）
+- `yaw` (`float`): 偏航角（弧度）
+- `frame_id` (`str`): 目标所在坐标系（默认 `""`）
+- `stamped` (`bool`): 为 `True` 时发布 `/base_target/stamped`，否则发布 `/base_target`
+
 #### `send_head_velocity(linear, angular, frame_id="") -> None`
 
 **功能：** 发送头部连续笛卡尔速度流，控制器按控制周期积分成 `head` 目标位姿（OCS2 `HEAD_TRACKING` 状态）。
@@ -1480,6 +1618,52 @@ interface.send_body_target_stamped("base_link", target)
 **说明：**
 - 未检测到 topic 时 `logger.warning` 后返回，不抛异常
 - 发布前清空 `head_current_target_pose`
+
+#### `send_base_target(pose: Pose) -> None`
+
+**功能：** 发送底盘平面绝对位姿目标（控制器 `base_frame` 下，立即生效、不插值）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`config.base_target_topic`（自动检测 `/base_target`）
+- 消息：`geometry_msgs/msg/Pose`（控制器只读取 `x`、`y`、`yaw`）
+- 隐式 FSM / 模式：切到 OCS2；若 `wbc_capability` 报告 `base_tracking_enabled=False` 则告警跳过，否则经 `/mode_command` 切到 `BASE_TRACK`（已是该模式则不重复发）
+- 到位依赖：`/base_current_target`（`base_current_target_pose_topic`）与 TF（`base_marker_link_name`）
+
+**参数：**
+- `pose` (`Pose`): 目标位姿，位于控制器 `base_frame` 下
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_target_stamped(frame_id: str = "", pose: Optional[Pose] = None) -> None`
+
+**功能：** 发送带坐标系信息的底盘平面绝对位姿目标（`PoseStamped`）。
+
+**原理：**
+- 类型：Topic 发布
+- 名称：`{config.base_target_topic}/stamped`（即 `/base_target/stamped`）
+- 消息：`geometry_msgs/msg/PoseStamped`
+- 隐式 FSM / 模式：切到 OCS2 并切换至 `BASE_TRACK`
+- 到位依赖：`/base_current_target` 与 TF（`base_marker_link_name`）
+
+**参数：**
+- `frame_id` (`str`): 目标位姿所在坐标系
+- `pose` (`Optional[Pose]`): 目标位姿；必须提供，否则抛 `ValueError`
+
+**说明：**
+- 发布前清空 `base_current_target_pose`
+
+#### `send_base_pose_2d(x: float, y: float, yaw: float, *, frame_id: str = "", stamped: bool = True) -> None`
+
+**功能：** 按平面坐标 `(x, y, yaw)` 发送底盘目标位姿（`z=0`，纯 yaw 四元数）。
+
+**参数：**
+- `x` (`float`): X 位置（米）
+- `y` (`float`): Y 位置（米）
+- `yaw` (`float`): 偏航角（弧度）
+- `frame_id` (`str`): 目标所在坐标系（默认 `""`）
+- `stamped` (`bool`): 为 `True` 时发布 `/base_target/stamped`，否则发布 `/base_target`
 
 ### 升降腰判定
 
@@ -1808,6 +1992,49 @@ wait_result = interface.wait_until_arrive(
 
 **示例脚本：** `examples/test/10_body_waist/check_body_pose_arrive.py`
 
+#### `get_head_current_pose() -> Optional[Pose]`
+
+**功能：** 获取最新的 head 当前笛卡尔位姿。
+
+**原理：**
+- 类型：Topic 订阅（读缓存）
+- 名称：`config.head_current_pose_topic`（自动检测 `/head_current_pose`）
+- 消息：`geometry_msgs/msg/PoseStamped`（返回 `.pose`）
+
+**返回值：** `geometry_msgs.msg.Pose` 或 `None`（尚未收到消息时）
+
+#### `get_head_current_target_pose() -> Optional[Pose]`
+
+**功能：** 获取最新的 head 目标笛卡尔位姿。
+
+**原理：**
+- 类型：Topic 订阅（读缓存）
+- 名称：`config.head_current_target_pose_topic`（自动检测 `/head_current_target`）
+- 消息：`geometry_msgs/msg/PoseStamped`（返回 `.pose`）
+
+**返回值：** `geometry_msgs.msg.Pose` 或 `None`（尚未收到消息时）
+
+#### `get_base_current_target_pose() -> Optional[Pose]`
+
+**功能：** 获取最新的底盘目标笛卡尔位姿。
+
+**原理：**
+- 类型：Topic 订阅（读缓存）
+- 名称：`config.base_current_target_pose_topic`（自动检测 `/base_current_target`）
+- 消息：`geometry_msgs/msg/PoseStamped`（返回 `.pose`）
+
+**返回值：** `geometry_msgs.msg.Pose` 或 `None`（尚未收到消息时）
+
+#### `get_base_current_pose(frame_id: Optional[str] = None) -> Optional[Pose]`
+
+**功能：** 通过 TF 查询当前底盘位姿。
+
+**原理：**
+- 类型：TF 查询（`lookup_transform(target_frame, config.base_marker_link_name)`，默认 `base_footprint`）
+- `frame_id` 为 `None` 时优先使用最近一次 `base_current_target` 的 `frame_id`，回退 `"world"`
+
+**返回值：** `geometry_msgs.msg.Pose` 或 `None`（TF 不可用时）
+
 ---
 
 ## 统一接口方法
@@ -2086,7 +2313,7 @@ print(f"FSM state={state}")
 | `BODY_LOCK` | `body_state` | `3`（`BODY_LOCKED`） |
 | `BODY_CUSTOM_LOCK` | `body_state` | `5`（`BODY_CUSTOM_LOCKED`） |
 | `ARMS_COUPLED` / `ARMS_INDEPENDENT` | `bimanual_state` | `1`（耦合）/ `0`（独立） |
-| `BASE_LOCK` / `BASE_UNLOCK` | `base_state` | `0`（锁定）/ `1`（解锁） |
+| `BASE_LOCK` / `BASE_UNLOCK` / `BASE_TRACK` | `base_state` | `0`（锁定）/ `1`（随动）/ `2`（追踪） |
 | `HEAD_DISABLE` | `head_state` | `0`（`HEAD_DISABLED`） |
 | `HEAD_TRACKING` | `head_state` | `1`（`HEAD_TRACKING`） |
 | `HEAD_GAZE` | `head_state` | `2`（`HEAD_GAZE`） |
@@ -2447,6 +2674,20 @@ else:
     print("未连接或尚未接收到关节状态")
 ```
 
+#### `get_latest_joint_state_stamp_ns() -> int`
+
+**功能：** 获取最新有效 `/joint_states` 消息的 `header.stamp`（纳秒）；未连接或无有效时间戳时返回 `0`。
+
+#### `sample_joint_positions(query_stamp_ns: Optional[int] = None, joint_names: Optional[Sequence[str]] = None) -> Optional[Dict[str, float]]`
+
+**功能：** 按关节名合并多路 `/joint_states` 发布者状态，并在指定时间戳处对各关节做线性插值采样（超出最新帧时钳位到最新值，不做外推）。
+
+**参数：**
+- `query_stamp_ns` (`Optional[int]`): 查询时间戳（纳秒）；为 `None` 或 `<= 0` 时返回各关节最新合并值
+- `joint_names` (`Optional[Sequence[str]]`): 可选筛选关节名列表；为 `None` 时返回全部已记录关节
+
+**返回值：** `Dict[str, float]` 或 `None`（未连接或尚未收到关节数据时）
+
 ---
 
 ### 双臂路径与轨迹执行
@@ -2584,6 +2825,8 @@ interface.send_joint_trajectory(joint_names, waypoints, movej_trajectory_duratio
 - `left_gripper` / `right_gripper`：`/joint_states` + handler 内部目标
 - `head` / `body`：`/joint_states` + 最近一次关节下发缓存
 - `body_pose`：`/body_current_pose` vs `/body_current_target`
+- `head_pose`：`/head_current_pose` vs `/head_current_target`
+- `base_pose`：TF `base_marker_link_name` vs `/base_current_target`（仅判定平面 `x, y` 与 `yaw`，忽略 `z/roll/pitch`）
 
 **参数：**
 - `part` (Optional[str]): 要检查的部分，可选值：
@@ -2595,16 +2838,18 @@ interface.send_joint_trajectory(joint_names, waypoints, movej_trajectory_duratio
   - `'head'`: 头部
   - `'body'`: 身体（关节空间）
   - `'body_pose'`: 身体笛卡尔位姿（位置 + 姿态，阈值见 `arm_pose_threshold` / `arm_orient_threshold`）
+  - `'head_pose'`: 头部笛卡尔位姿（位置 + 姿态，阈值见 `arm_pose_threshold` / `arm_orient_threshold`）
+  - `'base_pose'`: 底盘平面位姿（XY 距离 + 偏航角误差，阈值见 `arm_pose_threshold` / `arm_orient_threshold`）
   - `'arm'`: 手臂（单臂模式，会自动转换为 'left_arm'）
   - `'gripper'`: 夹爪（单臂模式，会自动转换为 'left_gripper'）
 - `position_threshold` (Optional[float]): 关节位置阈值（仅用于 head/body），如果为 None 则使用默认值
-- `arm_pose_threshold` (Optional[float]): 笛卡尔位置阈值（米），用于手臂与 `body_pose`
-- `arm_orient_threshold` (Optional[float]): 笛卡尔姿态角度阈值（度），用于手臂与 `body_pose`
+- `arm_pose_threshold` (Optional[float]): 笛卡尔位置阈值（米），用于手臂、`body_pose`、`head_pose` 与 `base_pose`
+- `arm_orient_threshold` (Optional[float]): 笛卡尔姿态角度阈值（度），用于手臂、`body_pose`、`head_pose` 与 `base_pose`
 
 **说明：**
 - 手臂和夹爪使用各自 handler 的默认阈值（可通过直接调用 handler 的方法来自定义）
 - 头部和身体关节使用 `position_threshold` 参数或默认的 `self.position_threshold`
-- `body_pose` 使用 `arm_pose_threshold` / `arm_orient_threshold`（或 `config.pose_position_threshold` / `config.pose_orientation_threshold`）
+- `body_pose` / `head_pose` / `base_pose` 使用 `arm_pose_threshold` / `arm_orient_threshold`（或 `config.pose_position_threshold` / `config.pose_orientation_threshold`）
 - 如果接口未连接，返回 `None` 而不是抛出异常
 
 **返回值：**
@@ -3155,9 +3400,11 @@ interface.send_fsm_command(FSM_OCS2)
 | `quat_multiply(q1, q2)` | 四元数乘积 |
 | `quat_conjugate(q)` | 共轭 |
 | `quat_normalize(q)` | 单位化（近零时回退为 `(0,0,0,1)`） |
+| `quat_xyzw_to_yaw(q)` | 从 `(x, y, z, w)` 提取平面偏航角（rad） |
 | `rotate_vector_by_quat(vec, quat_xyzw)` | 用 `quat` 旋转三维向量 |
 | `rotate_vector_by_quat_inverse(vec, quat_xyzw)` | 用 `quat` 的逆旋转三维向量 |
 | `pose_from_tuple(position, orientation_xyzw)` | 元组 → `geometry_msgs.msg.Pose` |
-| `check_pose_arrival(...)` | 笛卡尔到位判定（手臂 / body_pose 共用） |
+| `check_pose_arrival(...)` | 笛卡尔到位判定（手臂 / body_pose / head_pose 共用） |
+| `check_planar_pose_arrival(...)` | 平面到位判定（base_pose，仅 XY + yaw） |
 
 与 LeRobot 扁平 action/观测键相关的 `action_from_pose` / `obs_to_pose` 仍见 **`lerobot_robot_ros2.utils.pose_utils`**。

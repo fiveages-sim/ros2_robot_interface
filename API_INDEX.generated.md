@@ -39,8 +39,12 @@ _机器人控制类型_
 | `body_target_relative_topic` | `str | None` | `None` |
 | `body_target_topic` | `str | None` | `None` |
 | `head_target_topic` | `str | None` | `None` |
+| `head_current_pose_topic` | `str | None` | `None` |
 | `head_current_target_pose_topic` | `str | None` | `None` |
 | `head_marker_link_name` | `str | None` | `'head_link2'` |
+| `base_target_topic` | `str | None` | `None` |
+| `base_current_target_pose_topic` | `str | None` | `None` |
+| `base_marker_link_name` | `str | None` | `'base_footprint'` |
 | `left_ft_wrench_topic` | `str | None` | `None` |
 | `right_ft_wrench_topic` | `str | None` | `None` |
 | `left_ft_wrench_filtered_topic` | `str | None` | `None` |
@@ -345,6 +349,9 @@ _Body, head, waist, and hand joint publishers._
 - `send_head_target_stamped(frame_id: str = '', pose: Optional[Pose] = None) -> None`
 - `send_head_relative(dx: float, dy: float, dz: float, droll: float = 0.0, dpitch: float = 0.0, dyaw: float = 0.0, frame_id: str = '') -> None`
 - `send_head_velocity(linear: Tuple[float, float, float], angular: Tuple[float, float, float], frame_id: str = '') -> None`
+- `send_base_target(pose: Pose) -> None`
+- `send_base_target_stamped(frame_id: str = '', pose: Optional[Pose] = None) -> None`
+- `send_base_pose_2d(x: float, y: float, yaw: float, *, frame_id: str = '', stamped: bool = True) -> None` — Send a planar (x, y, yaw) base target pose.
 - `send_waist_lifting_pose_relative(dx: float, dz: float, dphi: float) -> None`
 - `send_waist_lifting_pose_absolute(x: float, z: float, phi: float) -> None`
 - `execute_waist_lifting_pose_action(mode: int, x: float, z: float, phi: float, *, auto_switch_fsm: bool = True, feedback_callback: Optional[Callable[[Any], None]] = None, timeout: float = 30.0, wait_for_server_timeout: float = 5.0) -> Any`
@@ -476,9 +483,15 @@ _Interface for communicating with ROS 2 robots._
 - `set_node_parameters(full_node_name: str, parameters: Dict[str, Any]) -> bool` — 设置指定节点的参数值。详见 utils.discovery.set_node_parameters() 的文档。
 - `get_joint_state(categorized: bool = False) -> Dict[str, Any] | None`
 - `get_last_joint_state_time() -> Optional[float]`
+- `get_latest_joint_state_stamp_ns() -> int` — Return the latest valid ``JointState.header.stamp`` in nanoseconds (0 if unavailable).
+- `sample_joint_positions(query_stamp_ns: Optional[int] = None, joint_names: Optional[Sequence[str]] = None) -> Optional[Dict[str, float]]` — Sample merged/interpolated joint positions at ``query_stamp_ns`` (clamped to latest).
 - `get_body_current_target() -> Optional[List[float]]` — Get latest body current target.
 - `get_body_current_pose() -> Optional[Pose]` — Get latest body current cartesian pose (PoseStamped.pose).
 - `get_body_current_target_pose() -> Optional[Pose]` — Get latest body target cartesian pose (PoseStamped.pose).
+- `get_head_current_pose() -> Optional[Pose]` — Get latest head current cartesian pose (PoseStamped.pose).
+- `get_head_current_target_pose() -> Optional[Pose]` — Get latest head target cartesian pose (PoseStamped.pose).
+- `get_base_current_target_pose() -> Optional[Pose]` — Get latest base target cartesian pose (PoseStamped.pose).
+- `get_base_current_pose(frame_id: Optional[str] = None) -> Optional[Pose]` — Get current base pose in ``frame_id`` from TF (``base_marker_link_name``).
 - `get_robot_description() -> Optional[str]`
 - `has_robot_description() -> bool`
 - `get_center_of_mass(*, frame_id: str = 'base_footprint', allow_missing_with_neutral: bool = False) -> Optional['ComEstimate']`
@@ -537,6 +550,19 @@ _Raised when trying to use the interface while not connected._
 _Raised when trying to connect while already connected._
 
 
+## module `ros2_robot_interface.utils.joint_history`
+
+## `JointStateHistory`
+
+_Thread-safe per-joint timestamped buffer for synchronized rendering._
+
+- `__init__(*, window_sec: float = 1.0, max_samples_per_joint: int = 256, clock_regression_sec: float = 0.5) -> None`
+- `latest_stamp_ns() -> int` (property)
+- `has_data() -> bool` (property)
+- `clear() -> None`
+- `record(names: Sequence[str], positions: Sequence[float], stamp_ns: int = 0) -> None`
+- `sample(query_stamp_ns: Optional[int] = None, joint_names: Optional[Iterable[str]] = None) -> Dict[str, float]`
+
 ## module `ros2_robot_interface.utils.quat_pose`
 
 - `euler_rpy_to_quat_wxyz(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]` — Intrinsic **ZYX**（先 yaw、再 pitch、再 roll）欧拉角（弧度）→ 单位四元数 **(w, x, y, z)**（标量在前）。
@@ -547,7 +573,9 @@ _Raised when trying to connect while already connected._
 - `rotate_vector_by_quat(vec: tuple[float, float, float], quat_xyzw: tuple[float, float, float, float]) -> tuple[float, float, float]` — Apply rotation **R(q)** to ``vec`` (body/tool → world if ``q`` is world-from-body).
 - `rotate_vector_by_quat_inverse(vec: tuple[float, float, float], quat_xyzw: tuple[float, float, float, float]) -> tuple[float, float, float]`
 - `pose_from_tuple(position: tuple[float, float, float], orientation: tuple[float, float, float, float]) -> Pose`
+- `quat_xyzw_to_yaw(q: tuple[float, float, float, float]) -> float` — Extract planar yaw (rad, about +Z) from a quaternion **(x, y, z, w)**.
 - `check_pose_arrival(label: str, current_pose: Pose | None, target_pose: Pose | None, pose_threshold: float, orient_threshold: float) -> dict[str, Any]` — Cartesian pose arrival check (position Euclidean + quaternion angle).
+- `check_planar_pose_arrival(label: str, current_pose: Pose | None, target_pose: Pose | None, pose_threshold: float, orient_threshold: float) -> dict[str, Any]` — Planar pose arrival check (XY Euclidean distance + wrapped yaw error).
 
 
 ## module `ros2_robot_interface.utils.rclpy_context`

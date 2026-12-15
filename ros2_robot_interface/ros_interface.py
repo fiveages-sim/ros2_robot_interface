@@ -8,7 +8,7 @@ This is a standalone implementation independent of LeRobot.
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 from geometry_msgs.msg import Pose, PoseStamped, WrenchStamped
 from rclpy.action import ActionClient
 from rclpy.executors import SingleThreadedExecutor
@@ -23,6 +23,7 @@ from arms_ros2_control_msgs.msg import WbcCapability, WbcCurrentState
 from .config import ROS2RobotInterfaceConfig
 from .handler import ArmHandler, GripperHandler, HandTactileHandler
 from .utils.discovery import list_nodes as _list_nodes, list_node_parameters as _list_node_parameters, set_node_parameters as _set_node_parameters
+from .utils.joint_history import JointStateHistory
 from .interface.arrival import ArrivalMixin
 from .interface.body_head import BodyHeadMixin
 from .interface.connection import ConnectionMixin
@@ -73,18 +74,27 @@ class ROS2RobotInterface(
         "BODY_LOCK": "BODY_LOCK",
         "BODY_CUSTOM_LOCK": "BODY_CUSTOM_LOCK",
     }
+    BASE_MODE_TO_STATE: Dict[str, int] = {
+        "BASE_LOCK": WbcCurrentState.BASE_LOCKED,
+        "BASE_UNLOCK": WbcCurrentState.BASE_UNLOCKED,
+        "BASE_TRACK": WbcCurrentState.BASE_TRACKING,
+    }
+    BASE_MODE_TO_COMMAND: Dict[str, str] = {
+        "BASE_LOCK": "BASE_LOCK",
+        "BASE_UNLOCK": "BASE_UNLOCK",
+        "BASE_TRACK": "BASE_TRACK",
+    }
     # /mode_command 字符串 → (WbcCurrentState 字段名, 期望常量值)
     # BODY_* 由 BODY_MODE_TO_STATE 派生，避免双份维护
     MODE_COMMAND_TO_WBC_EXPECT: Dict[str, tuple[str, int]] = {
         **{k: ("body_state", v) for k, v in BODY_MODE_TO_STATE.items()},
+        **{k: ("base_state", v) for k, v in BASE_MODE_TO_STATE.items()},
         "ARMS_COUPLED": ("bimanual_state", WbcCurrentState.BIMANUAL_COUPLED),
         "ARMS_INDEPENDENT": ("bimanual_state", WbcCurrentState.BIMANUAL_INDEPENDENT),
         "HEAD_DISABLE": ("head_state", WbcCurrentState.HEAD_DISABLED),
         "HEAD_TRACKING": ("head_state", WbcCurrentState.HEAD_TRACKING),
         "HEAD_GAZE": ("head_state", WbcCurrentState.HEAD_GAZE),
         "HEAD_FORWARD": ("head_state", WbcCurrentState.HEAD_FORWARD),
-        "BASE_LOCK": ("base_state", WbcCurrentState.BASE_LOCKED),
-        "BASE_UNLOCK": ("base_state", WbcCurrentState.BASE_UNLOCKED),
         "LEFT_ARM_ENABLE": ("left_arm_state", WbcCurrentState.ARM_ENABLED),
         "LEFT_ARM_DISABLE": ("left_arm_state", WbcCurrentState.ARM_DISABLED),
         "RIGHT_ARM_ENABLE": ("right_arm_state", WbcCurrentState.ARM_ENABLED),
@@ -108,7 +118,9 @@ class ROS2RobotInterface(
         self.body_current_target_sub: Subscription | None = None
         self.body_current_pose_sub: Subscription | None = None
         self.body_current_target_pose_sub: Subscription | None = None
+        self.head_current_pose_sub: Subscription | None = None
         self.head_current_target_pose_sub: Subscription | None = None
+        self.base_current_target_pose_sub: Subscription | None = None
         self.wbc_state_sub: Subscription | None = None
         self.wbc_capability_sub: Subscription | None = None
         self.left_ft_wrench_sub: Subscription | None = None
@@ -138,6 +150,8 @@ class ROS2RobotInterface(
         self.head_target_stamped_pub: Publisher | None = None
         self.head_target_twist_pub: Publisher | None = None
         self.head_target_twist_stamped_pub: Publisher | None = None
+        self.base_target_pub: Publisher | None = None
+        self.base_target_stamped_pub: Publisher | None = None
         self.fsm_command_pub: Publisher | None = None
         self.mode_command_pub: Publisher | None = None
         self.head_joint_controller_pub: Publisher | None = None
@@ -160,6 +174,7 @@ class ROS2RobotInterface(
 
         self.latest_joint_state: Dict[str, Any] | None = None
         self.latest_categorized_joint_state: Dict[str, Any] | None = None  # Cached categorized state
+        self._joint_history = JointStateHistory()
         
         # FSM state tracking
         self._current_fsm_state: int = 2  # Default to HOLD
@@ -204,8 +219,12 @@ class ROS2RobotInterface(
         self.body_current_pose_frame_id: Optional[str] = None
         self.body_current_target_pose: Optional[Pose] = None
         self.body_current_target_pose_frame_id: Optional[str] = None
+        self.head_current_pose: Optional[Pose] = None
+        self.head_current_pose_frame_id: Optional[str] = None
         self.head_current_target_pose: Optional[Pose] = None
         self.head_current_target_pose_frame_id: Optional[str] = None
+        self.base_current_target_pose: Optional[Pose] = None
+        self.base_current_target_pose_frame_id: Optional[str] = None
         self.wbc_state: Optional[WbcCurrentState] = None
         self.wbc_capability: Optional[WbcCapability] = None
         
@@ -369,6 +388,14 @@ class ROS2RobotInterface(
         except Exception as e:
             logger.error(f"Error in body current target pose callback: {e}", exc_info=True)
 
+    def _head_current_pose_callback(self, msg: PoseStamped) -> None:
+        """Callback for head current cartesian pose messages."""
+        try:
+            self.head_current_pose = msg.pose
+            self.head_current_pose_frame_id = msg.header.frame_id or None
+        except Exception as e:
+            logger.error(f"Error in head current pose callback: {e}", exc_info=True)
+
     def _head_current_target_pose_callback(self, msg: PoseStamped) -> None:
         """Callback for head target cartesian pose messages."""
         try:
@@ -376,6 +403,14 @@ class ROS2RobotInterface(
             self.head_current_target_pose_frame_id = msg.header.frame_id or None
         except Exception as e:
             logger.error(f"Error in head current target pose callback: {e}", exc_info=True)
+
+    def _base_current_target_pose_callback(self, msg: PoseStamped) -> None:
+        """Callback for base target cartesian pose messages."""
+        try:
+            self.base_current_target_pose = msg.pose
+            self.base_current_target_pose_frame_id = msg.header.frame_id or None
+        except Exception as e:
+            logger.error(f"Error in base current target pose callback: {e}", exc_info=True)
 
     def _wbc_state_callback(self, msg: WbcCurrentState) -> None:
         """Callback for /ocs2_wbc_controller/current_state."""
@@ -444,18 +479,23 @@ class ROS2RobotInterface(
                 was_recovering = True
         
         if msg.header.stamp.sec > 0 or msg.header.stamp.nanosec > 0:
+            stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
             msg_timestamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
         else:
+            stamp_ns = 0
             msg_timestamp = current_time
             logger.debug("JointState message has invalid timestamp, using system time as fallback")
         
+        self._joint_history.record(msg.name, msg.position, stamp_ns=stamp_ns)
+
         # Store raw joint state (quick operation)
         self.latest_joint_state = {
             "names": list(msg.name),
             "positions": list(msg.position),
             "velocities": list(msg.velocity),
             "efforts": list(msg.effort),
-            "timestamp": msg_timestamp
+            "timestamp": msg_timestamp,
+            "stamp_ns": stamp_ns,
         }
         self.last_joint_state_time = current_time
         self._had_joint_state = True
@@ -562,6 +602,22 @@ class ROS2RobotInterface(
         
         return self.last_joint_state_time if self.last_joint_state_time > 0.0 else None
 
+    def get_latest_joint_state_stamp_ns(self) -> int:
+        """Return the latest valid ``JointState.header.stamp`` in nanoseconds (0 if unavailable)."""
+        if not self.is_connected:
+            return 0
+        return self._joint_history.latest_stamp_ns
+
+    def sample_joint_positions(
+        self,
+        query_stamp_ns: Optional[int] = None,
+        joint_names: Optional[Sequence[str]] = None,
+    ) -> Optional[Dict[str, float]]:
+        """Sample merged/interpolated joint positions at ``query_stamp_ns`` (clamped to latest)."""
+        if not self.is_connected or not self._joint_history.has_data:
+            return None
+        return self._joint_history.sample(query_stamp_ns, joint_names=joint_names)
+
     def get_body_current_target(self) -> Optional[List[float]]:
         """Get latest body current target."""
         if self.body_current_target is None:
@@ -575,6 +631,45 @@ class ROS2RobotInterface(
     def get_body_current_target_pose(self) -> Optional[Pose]:
         """Get latest body target cartesian pose (PoseStamped.pose)."""
         return self.body_current_target_pose
+
+    def get_head_current_pose(self) -> Optional[Pose]:
+        """Get latest head current cartesian pose (PoseStamped.pose)."""
+        return self.head_current_pose
+
+    def get_head_current_target_pose(self) -> Optional[Pose]:
+        """Get latest head target cartesian pose (PoseStamped.pose)."""
+        return self.head_current_target_pose
+
+    def get_base_current_target_pose(self) -> Optional[Pose]:
+        """Get latest base target cartesian pose (PoseStamped.pose)."""
+        return self.base_current_target_pose
+
+    def get_base_current_pose(self, frame_id: Optional[str] = None) -> Optional[Pose]:
+        """Get current base pose in ``frame_id`` from TF (``base_marker_link_name``)."""
+        target_frame = (
+            frame_id
+            or self.base_current_target_pose_frame_id
+            or "world"
+        ).strip() or "world"
+        base_link = (
+            getattr(self.config, "base_marker_link_name", None) or "base_footprint"
+        ).strip() or "base_footprint"
+        if target_frame == base_link:
+            pose = Pose()
+            pose.orientation.w = 1.0
+            return pose
+        tf = self.lookup_transform(target_frame, base_link)
+        if tf is None:
+            return None
+        pose = Pose()
+        pose.position.x = float(tf.transform.translation.x)
+        pose.position.y = float(tf.transform.translation.y)
+        pose.position.z = float(tf.transform.translation.z)
+        pose.orientation.x = float(tf.transform.rotation.x)
+        pose.orientation.y = float(tf.transform.rotation.y)
+        pose.orientation.z = float(tf.transform.rotation.z)
+        pose.orientation.w = float(tf.transform.rotation.w)
+        return pose
     
     def get_robot_description(self) -> Optional[str]:
         return self.latest_robot_description

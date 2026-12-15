@@ -93,6 +93,12 @@ def pose_from_tuple(
     return pose
 
 
+def quat_xyzw_to_yaw(q: tuple[float, float, float, float]) -> float:
+    """Extract planar yaw (rad, about +Z) from a quaternion **(x, y, z, w)**."""
+    x, y, z, w = quat_normalize(q)
+    return float(math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+
+
 def check_pose_arrival(
     label: str,
     current_pose: Pose | None,
@@ -151,6 +157,59 @@ def check_pose_arrival(
         orient_dist = 1.0 - abs(dot_product)
         orient_angle_deg = math.degrees(2.0 * math.acos(abs(dot_product)))
 
+        total_dist = pos_dist + orient_dist * 0.1
+        arrived = pos_dist < pose_threshold and orient_angle_deg < orient_threshold
+        status_msg = f"{label}已到达目标位置" if arrived else f"{label}未到达目标位置"
+
+    return {
+        "arrived": arrived,
+        "distance": total_dist,
+        "position_distance": pos_dist,
+        "orientation_distance": orient_dist,
+        "orientation_angle_deg": orient_angle_deg,
+        "status_message": status_msg,
+    }
+
+
+def check_planar_pose_arrival(
+    label: str,
+    current_pose: Pose | None,
+    target_pose: Pose | None,
+    pose_threshold: float,
+    orient_threshold: float,
+) -> dict[str, Any]:
+    """Planar pose arrival check (XY Euclidean distance + wrapped yaw error)."""
+    arrived = False
+    pos_dist = float("inf")
+    orient_dist = float("inf")
+    orient_angle_deg = float("inf")
+    total_dist = float("inf")
+    status_msg = None
+
+    if target_pose is not None and current_pose is not None:
+        pos_dist = math.hypot(
+            current_pose.position.x - target_pose.position.x,
+            current_pose.position.y - target_pose.position.y,
+        )
+        cyaw = quat_xyzw_to_yaw(
+            (
+                current_pose.orientation.x,
+                current_pose.orientation.y,
+                current_pose.orientation.z,
+                current_pose.orientation.w,
+            )
+        )
+        tyaw = quat_xyzw_to_yaw(
+            (
+                target_pose.orientation.x,
+                target_pose.orientation.y,
+                target_pose.orientation.z,
+                target_pose.orientation.w,
+            )
+        )
+        dyaw = abs(math.atan2(math.sin(cyaw - tyaw), math.cos(cyaw - tyaw)))
+        orient_angle_deg = math.degrees(dyaw)
+        orient_dist = 1.0 - abs(math.cos(0.5 * dyaw))
         total_dist = pos_dist + orient_dist * 0.1
         arrived = pos_dist < pose_threshold and orient_angle_deg < orient_threshold
         status_msg = f"{label}已到达目标位置" if arrived else f"{label}未到达目标位置"

@@ -4,7 +4,7 @@ import logging
 import math
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-from ..utils.quat_pose import check_pose_arrival
+from ..utils.quat_pose import check_planar_pose_arrival, check_pose_arrival
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +82,30 @@ class ArrivalMixin:
             if part == 'body_pose':
                 return body_pose_result
             result['body_pose'] = body_pose_result
+
+        if part is None or part == 'head_pose':
+            head_pose_result = check_pose_arrival(
+                'HEAD_POSE',
+                self.get_head_current_pose(),
+                self.get_head_current_target_pose(),
+                arm_pose_threshold if arm_pose_threshold is not None else self.config.pose_position_threshold,
+                arm_orient_threshold if arm_orient_threshold is not None else self.config.pose_orientation_threshold,
+            )
+            if part == 'head_pose':
+                return head_pose_result
+            result['head_pose'] = head_pose_result
+
+        if part is None or part == 'base_pose':
+            base_pose_result = check_planar_pose_arrival(
+                'BASE_POSE',
+                self.get_base_current_pose(),
+                self.get_base_current_target_pose(),
+                arm_pose_threshold if arm_pose_threshold is not None else self.config.pose_position_threshold,
+                arm_orient_threshold if arm_orient_threshold is not None else self.config.pose_orientation_threshold,
+            )
+            if part == 'base_pose':
+                return base_pose_result
+            result['base_pose'] = base_pose_result
         
         if part is None or part == 'left_arm':
             arm_result = self.left_arm_handler.check_arrival(arm_pose_threshold, arm_orient_threshold)
