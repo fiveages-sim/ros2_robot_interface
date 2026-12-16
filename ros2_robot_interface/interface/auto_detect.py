@@ -71,12 +71,18 @@ def detect_configuration(
     elif "/left_gripper_controller/target_command" in topic_names:
         config.left_gripper_controller_name = "left_gripper_controller"
         logger.info("Detected left gripper controller: left_gripper_controller")
+    elif "/left_suction_controller/target_command" in topic_names:
+        config.left_gripper_controller_name = "left_suction_controller"
+        logger.info("Detected left suction controller: left_suction_controller")
     elif "/hand_controller/target_command" in topic_names:
         config.left_gripper_controller_name = "hand_controller"
         logger.info("Detected left gripper controller: hand_controller (single-arm mode)")
     elif "/gripper_controller/target_command" in topic_names:
         config.left_gripper_controller_name = "gripper_controller"
         logger.info("Detected left gripper controller: gripper_controller (single-arm mode)")
+    elif "/suction_controller/target_command" in topic_names:
+        config.left_gripper_controller_name = "suction_controller"
+        logger.info("Detected suction controller: suction_controller (single-arm mode)")
 
     if "/right_hand_controller/target_command" in topic_names:
         config.right_gripper_controller_name = "right_hand_controller"
@@ -84,6 +90,9 @@ def detect_configuration(
     elif "/right_gripper_controller/target_command" in topic_names:
         config.right_gripper_controller_name = "right_gripper_controller"
         logger.info("Detected right gripper controller: right_gripper_controller")
+    elif "/right_suction_controller/target_command" in topic_names:
+        config.right_gripper_controller_name = "right_suction_controller"
+        logger.info("Detected right suction controller: right_suction_controller")
 
     if "/left_gripper_controller/target_percent" in topic_names:
         config.left_gripper_target_percent_topic = "/left_gripper_controller/target_percent"
