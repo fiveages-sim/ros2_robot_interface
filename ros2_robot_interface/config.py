@@ -80,8 +80,12 @@ class ROS2RobotInterfaceConfig:
     body_target_relative_topic: str | None = None  # 【可自动检测】body 一次笛卡尔相对位移话题（TwistStamped），例如 "/body_target/relative"
     body_target_topic: str | None = None  # 【可自动检测】body 绝对位姿目标话题（Pose），例如 "/body_target"；/stamped、/twist、/twist/stamped 由 f"{body_target_topic}/..." 推导
     head_target_topic: str | None = None  # 【可自动检测】head 绝对位姿目标话题（Pose），例如 "/head_target"；/relative、/stamped、/twist、/twist/stamped 由 f"{head_target_topic}/..." 推导
+    head_current_pose_topic: str | None = None  # 【可自动检测】head 当前笛卡尔位姿话题（PoseStamped），例如 "/head_current_pose"
     head_current_target_pose_topic: str | None = None  # 【可自动检测】head 目标笛卡尔位姿反馈（PoseStamped），例如 "/head_current_target"
     head_marker_link_name: str | None = "head_link2"  # WBC 头部 marker 初始化用的 TF link（与 ATM 默认一致）
+    base_target_topic: str | None = None  # 【可自动检测】base 平面绝对位姿目标话题（Pose），例如 "/base_target"；/stamped 由 f"{base_target_topic}/stamped" 推导
+    base_current_target_pose_topic: str | None = None  # 【可自动检测】base 目标笛卡尔位姿反馈（PoseStamped），例如 "/base_current_target"
+    base_marker_link_name: str | None = "base_footprint"  # WBC 底盘位姿查询与 marker 初始化用的 TF link（与 ATM base_link_name 默认一致）
 
     # ============================================================================
     # 六维力 FT wrench 话题（可自动检测；robot.local.yaml 中 left_ft/right_ft 为 none 时可能不存在）

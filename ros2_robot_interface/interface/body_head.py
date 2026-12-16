@@ -7,6 +7,7 @@ from geometry_msgs.msg import Pose, PoseStamped, Twist, TwistStamped
 from std_msgs.msg import Float64, Float64MultiArray
 from arms_ros2_control_msgs.action import WaistLiftingPose
 from ..utils.exceptions import ROS2NotConnectedError
+from ..utils.quat_pose import euler_rpy_to_quat_xyzw
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,30 @@ class BodyHeadMixin:
 
         self.send_mode_command(self.BODY_MODE_TO_COMMAND[desired_body_mode])
         time.sleep(self.MODE_SWITCH_SETTLE_TIME_SEC)
+
+    def _switch_base_mode_if_needed(self, desired_base_mode: Optional[str]) -> bool:
+        """Switch base mode when current WBC state does not match target mode."""
+        if desired_base_mode is None:
+            return True
+        if desired_base_mode not in self.BASE_MODE_TO_STATE:
+            raise ValueError(
+                "Invalid base_mode='{}', must be one of {}".format(
+                    desired_base_mode, sorted(self.BASE_MODE_TO_STATE.keys())
+                )
+            )
+        cap = getattr(self, "wbc_capability", None)
+        if desired_base_mode == "BASE_TRACK" and cap is not None:
+            if not getattr(cap, "base_tracking_enabled", False):
+                logger.warning("Base tracking refused: controller capability base_tracking_enabled is false")
+                return False
+
+        desired_state = self.BASE_MODE_TO_STATE[desired_base_mode]
+        if self.wbc_state is not None and self.wbc_state.base_state == desired_state:
+            return True
+
+        self.send_mode_command(self.BASE_MODE_TO_COMMAND[desired_base_mode])
+        time.sleep(self.MODE_SWITCH_SETTLE_TIME_SEC)
+        return True
 
     def send_head_joint_positions(self, positions: List[float]) -> None:
         if not self.is_connected:
@@ -416,6 +441,74 @@ class BodyHeadMixin:
         msg.angular.z = float(angular[2])
         self.head_target_twist_pub.publish(msg)
         logger.debug(f"Published head twist: linear={tuple(linear)} angular={tuple(angular)}")
+
+    def send_base_target(self, pose: Pose) -> None:
+        if not self.is_connected:
+            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
+
+        if self.base_target_pub is None:
+            logger.warning(
+                "Base target publisher not initialized. Set base_target_topic in config."
+            )
+            return
+
+        self.auto_switch_fsm_for_control("arm_pose")
+        if not self._switch_base_mode_if_needed("BASE_TRACK"):
+            return
+
+        self.base_current_target_pose = None
+        self.base_target_pub.publish(pose)
+        logger.debug(f"Published base target: {pose}")
+
+    def send_base_target_stamped(self, frame_id: str = "", pose: Optional[Pose] = None) -> None:
+        if not self.is_connected:
+            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
+
+        if self.base_target_stamped_pub is None:
+            logger.warning(
+                "Base target stamped publisher not initialized. Set base_target_topic in config."
+            )
+            return
+
+        if pose is None:
+            raise ValueError("pose is required in send_base_target_stamped()")
+
+        self.auto_switch_fsm_for_control("arm_pose")
+        if not self._switch_base_mode_if_needed("BASE_TRACK"):
+            return
+
+        self.base_current_target_pose = None
+
+        msg = PoseStamped()
+        msg.header.frame_id = frame_id
+        msg.header.stamp = self.robot_node.get_clock().now().to_msg()
+        msg.pose = pose
+        self.base_target_stamped_pub.publish(msg)
+        logger.debug(f"Published base target (stamped) in frame '{frame_id}': {pose}")
+
+    def send_base_pose_2d(
+        self,
+        x: float,
+        y: float,
+        yaw: float,
+        *,
+        frame_id: str = "",
+        stamped: bool = True,
+    ) -> None:
+        """Send a planar (x, y, yaw) base target pose."""
+        pose = Pose()
+        pose.position.x = float(x)
+        pose.position.y = float(y)
+        pose.position.z = 0.0
+        qx, qy, qz, qw = euler_rpy_to_quat_xyzw(0.0, 0.0, float(yaw))
+        pose.orientation.x = qx
+        pose.orientation.y = qy
+        pose.orientation.z = qz
+        pose.orientation.w = qw
+        if stamped:
+            self.send_base_target_stamped(frame_id=frame_id, pose=pose)
+        else:
+            self.send_base_target(pose)
 
     def send_waist_lifting_pose_relative(self, dx: float, dz: float, dphi: float) -> None:
         if not self.is_connected:
