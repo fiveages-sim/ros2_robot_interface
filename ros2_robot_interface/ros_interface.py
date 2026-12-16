@@ -25,6 +25,7 @@ from .handler import ArmHandler, GripperHandler, HandTactileHandler
 from .utils.discovery import list_nodes as _list_nodes, list_node_parameters as _list_node_parameters, set_node_parameters as _set_node_parameters
 from .interface.arrival import ArrivalMixin
 from .interface.body_head import BodyHeadMixin
+from .interface.compliance import ComplianceMixin
 from .interface.connection import ConnectionMixin
 # Compatibility imports retained after the interface module split.
 from .interface.clock_watch import (
@@ -47,6 +48,7 @@ logger = logging.getLogger(__name__)
 class ROS2RobotInterface(
     ConnectionMixin,
     MotionActionMixin,
+    ComplianceMixin,
     JointCommandMixin,
     BodyHeadMixin,
     ArrivalMixin,
@@ -124,6 +126,11 @@ class ROS2RobotInterface(
         self.execute_path_client: Client | None = None
         self.body_joint_trajectory_action_client: ActionClient | None = None
         self.joint_trajectory_action_client: ActionClient | None = None
+        self.compliance_path_action_client: ActionClient | None = None
+        self._path_lock = threading.Lock()
+        self._path_submit = {side: threading.Lock() for side in ("left", "right")}
+        self._path_active = {}
+        self._path_pending = {}
         self.movel_action_client: ActionClient | None = None
         self.movec_action_client: ActionClient | None = None
         self.waist_lifting_pose_action_client: ActionClient | None = None

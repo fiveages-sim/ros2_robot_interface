@@ -2039,7 +2039,66 @@ interface.send_fsm_command(FSM_HOLD)
 interface.disconnect()
 ```
 
-**示例脚本：** `examples/test/13_ft_and_compliance/check_ft_and_compliance.py`
+**示例脚本：** `examples/test/13_ft_and_compliance/check_ft_and_compliance.py`、`examples/test/13_ft_and_compliance/check_compliance_path.py`
+
+#### `execute_compliance_path_action(arm: str, points: Sequence[Pose | PoseStamped], *, frame_id: str = "", kinds: Sequence[int] | None = None, via: Sequence[Point] | None = None, speed: float = 0.0, accel: float = 0.0, lat_accel: float = 0.0, blend_radius: float = 0.0, duration: float = 0.0, closed: bool = False, loops: int = 1, wait: bool = True, feedback_callback: Callable[[ExecuteCompliancePath.Feedback], None] | None = None, timeout: float | None = None, wait_for_server_timeout: float = 5.0) -> ExecuteCompliancePath.Result | Future[ExecuteCompliancePath.Result]`
+
+**功能：** 在 COMPLIANCE 模式下通过 Action 一次提交单臂多段直线/圆弧混合轨迹，由控制器规划并按时间回放。
+
+**原理：**
+- 类型：Action（`arms_ros2_control_msgs/action/ExecuteCompliancePath`）
+- 名称：默认使用机器人命名空间下的 `compliance_send_path`；可通过 `config.compliance_path_action_name` 显式覆盖
+- 连接时创建客户端，每次执行时等待服务端；旧消息包缺少该类型时仅禁用本功能，不影响其他接口
+- 需调用方先 `enter_compliance()` 并确认校准、力控轴与入段路径，本方法不自动切换 FSM
+
+**参数：**
+- `arm` (`str`): `"left"` 或 `"right"`。
+- `points` (`Sequence[Pose | PoseStamped]`): 至少两个端点位姿（位置 m，单位四元数）；首点前会从当前 TCP 直线入段。
+- `frame_id` (`str = ""`): 整条路径及 `via` 共用的坐标系；留空时自动取 `PoseStamped` 中唯一非空坐标系，仍为空则交由控制器回退。
+- `kinds` (`Sequence[int] | None = None`): 默认全直线；非空时长度须等于 `points` 且 `kinds[0] == 0`，后续 `0` 为直线、`1` 为经过对应 `via` 的圆弧。
+- `via` (`Sequence[Point] | None = None`): 每段圆弧提供一个经过点（m），按出现顺序排列。
+- `speed` / `accel` / `lat_accel` (`float = 0.0`): 轨迹速度（m/s）、切向与向心加速度（m/s²）；为 `0` 时按控制器设置/默认回退。
+- `blend_radius` (`float = 0.0`): 纯折线圆角半径（m），`0` 表示中间点停车；含圆弧时正值请求相切接缝连续通过。
+- `duration` (`float = 0.0`): 全部趟数的总时长（s，不含入段）；大于 `0` 时优先按总时长缩放速度曲线。
+- `closed` (`bool = False`) / `loops` (`int = 1`): 闭合回路标志与循环趟数（uint32，`0` 交由控制器决定）；开链正圆角不支持 `loops > 1`。
+- `wait` (`bool = True`) / `timeout` (`float | None = None`): 默认同步阻塞等待最终结果（`timeout` 含入段，超时会请求取消并抛 `TimeoutError`）；`wait=False` 在 Goal 受理后返回 `concurrent.futures.Future`（异步请用 `future.result(timeout=...)`）。
+- `feedback_callback` (`Callable[[ExecuteCompliancePath.Feedback], None] | None = None`): 可选反馈回调（接收 `state`、`elapsed`、`total`、`progress`），切勿在回调内阻塞或同步取消。
+- `wait_for_server_timeout` (`float = 5.0`): 等待服务端可用与等待 Goal 受理的超时预算（s）；迟到受理会自动尝试取消。
+
+**示例：**
+```python
+future = interface.execute_compliance_path_action(
+    "left",
+    [p0, p1, p2, p3],
+    frame_id="arm_base",
+    kinds=[0, 0, 1, 0],
+    via=[v1],
+    speed=0.03,
+    accel=0.1,
+    wait=False,
+    feedback_callback=lambda f: print(f.state, f.progress),
+)
+result = future.result(timeout=60.0)
+print(result.success, result.state, result.message, result.elapsed)
+```
+
+**异常：** 未连接、缺少消息类型或服务端不可用抛 `ROS2NotConnectedError`；Goal 被拒或结果不可用抛 `ROS2InterfaceError`；参数类型/取值错误抛 `TypeError` / `ValueError`；同步等待或等待受理超时抛 `TimeoutError`。受理后的规划失败、抢占或取消保留原始 `Result`，请检查 `result.success`。
+
+#### `cancel_compliance_path_action(arm: str, *, timeout: float = 2.0) -> bool`
+
+**功能：** 取消当前接口实例在指定手臂上已受理的最新活动轨迹 Goal。
+
+**原理：**
+- 类型：Action 取消请求（针对 `execute_compliance_path_action` 登记的当前手臂活动句柄）
+- 仅取消本实例该臂最新活动 Goal；断开连接时会尽力发送有界取消，但不作为已停机确认
+
+**参数：**
+- `arm` (`str`): `"left"` 或 `"right"`。
+- `timeout` (`float = 2.0`): 等待取消应答的超时秒数（不含等待机械臂完全停稳）。
+
+**返回值：** `True` 表示取消请求已受理；无活动 Goal、已结束或取消被拒绝返回 `False`。请继续读取原 `Future` 确认终态。
+
+**异常：** 未连接或缺少类型/客户端抛 `ROS2NotConnectedError`；参数类型/取值错误抛 `TypeError` / `ValueError`；取消应答异常抛 `ROS2InterfaceError`；等待取消应答超时抛 `TimeoutError`。
 
 ---
 

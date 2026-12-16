@@ -561,6 +561,7 @@ class ConnectionMixin:
                 f"Created MoveJ action client: {self.config.joint_trajectory_action_name}"
             )
 
+        self._create_compliance_path_client()
         if self.config.movel_action_name:
             self.movel_action_client = ActionClient(
                 self.robot_node,
@@ -961,6 +962,7 @@ class ConnectionMixin:
     def _disconnect_resources(self) -> None:
         """Release nodes, executors, subscriptions, publishers and handlers."""
         self._connected = False
+        self._close_compliance_paths()
         # Unblock any caller waiting for async controller parameters.
         event = getattr(self, "_category_params_event", None)
         if event is not None:
@@ -1035,6 +1037,7 @@ class ConnectionMixin:
             "execute_path_client",
             "body_joint_trajectory_action_client",
             "joint_trajectory_action_client",
+            "compliance_path_action_client",
             "movel_action_client",
             "movec_action_client",
             "waist_lifting_pose_action_client",
