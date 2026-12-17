@@ -118,6 +118,7 @@ class ROS2RobotInterfaceConfig:
     # ============================================================================
     joint_trajectory_action_name: str | None = None  # 【可自动检测】WBC/split MoveJ action，显式地址优先
     body_joint_trajectory_action_name: str | None = None  # 【可自动检测】分体腰部 JointTrajectory Action，WBC 使用统一接口
+    compliance_path_action_name: str | None = None  # 【可选】COMPLIANCE 轨迹 action 名称；为 None 时按 topic_prefix 或节点相对名使用 compliance_send_path（不依赖 connect() 图发现）
     movel_action_name: str | None = "/ocs2_arm_controller/execute_linear"  # 带参数/反馈的 MOVEL action
     movec_action_name: str | None = "/ocs2_arm_controller/execute_circle_use_ik"  # 带参数/反馈的 MOVEC action
     waist_lifting_pose_action_name: str | None = None  # 【可自动检测】腰部位姿 action，例如 "/ocs2_wbc_controller/waist_lifting_pose" 或 "/body_joint_controller/waist_lifting_pose"

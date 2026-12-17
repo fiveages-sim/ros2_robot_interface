@@ -240,6 +240,7 @@ _APPLY_PREFIX_SKIP_FIELDS = frozenset(
         "topic_prefix",
         "namespace",
         "node_name",
+        "compliance_path_action_name",
     }
 )
 

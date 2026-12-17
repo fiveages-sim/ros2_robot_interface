@@ -56,6 +56,7 @@ _机器人控制类型_
 | `unified_arm_joint_controller_topic` | `str | None` | `None` |
 | `joint_trajectory_action_name` | `str | None` | `None` |
 | `body_joint_trajectory_action_name` | `str | None` | `None` |
+| `compliance_path_action_name` | `str | None` | `None` |
 | `movel_action_name` | `str | None` | `'/ocs2_arm_controller/execute_linear'` |
 | `movec_action_name` | `str | None` | `'/ocs2_arm_controller/execute_circle_use_ik'` |
 | `waist_lifting_pose_action_name` | `str | None` | `None` |
@@ -365,6 +366,20 @@ _Body, head, waist, and hand joint publishers._
 
 ## module `ros2_robot_interface.interface.clock_watch`
 
+## module `ros2_robot_interface.interface.compliance`
+
+## `ComplianceMixin`
+
+_力位混合控制及末端六维力接口。_
+
+- `get_original_wrench(side: str) -> dict` — Latest raw FT wrench (/…/wrench).
+- `get_filtered_wrench(side: str) -> dict` — Latest filtered FT wrench (/…/wrench_filtered; COMPLIANCE only).
+- `enter_compliance() -> None` — Enter COMPLIANCE FSM (auto HOLD transit via send_fsm_command).
+- `set_compliance_force(task_selection: Sequence[float], force_setpoint: Sequence[float], force_xmax_lin: float | None = None, force_xmax_ang: float | None = None) -> None`
+- `call_compliance_zero_wrench(timeout_sec: float = 5.0) -> None` — Request FT zero calibration (Trigger). Does not wait for zero_cal_done.
+- `execute_compliance_path_action(arm: str, points: Sequence[Pose | PoseStamped], *, frame_id: str = '', kinds: Sequence[int] | None = None, via: Sequence[Point] | None = None, speed: float = 0.0, accel: float = 0.0, lat_accel: float = 0.0, blend_radius: float = 0.0, duration: float = 0.0, closed: bool = False, loops: int = 1, wait: bool = True, feedback_callback: Callable[[ExecuteCompliancePath.Feedback], None] | None = None, timeout: float | None = None, wait_for_server_timeout: float = 5.0) -> ExecuteCompliancePath.Result | Future[ExecuteCompliancePath.Result]` — 提交单臂轨迹，需先进入 COMPLIANCE。wait=False 在受理后返回结果 Future。
+- `cancel_compliance_path_action(arm: str, *, timeout: float = 2.0) -> bool` — 取消本实例该臂最新活动目标。True 仅表示已受理取消请求。
+
 ## module `ros2_robot_interface.interface.connection`
 
 ## `ConnectionMixin`
@@ -379,15 +394,10 @@ _ROS graph discovery, topic wiring, and teardown._
 
 ## `FsmModeMixin`
 
-_FSM transitions, WBC mode commands, force, and tactile reads._
+_FSM transitions, WBC mode commands, and tactile reads._
 
 - `send_fsm_command(command: int) -> None`
-- `get_original_wrench(side: str) -> dict` — Latest raw FT wrench (/…/wrench).
-- `get_filtered_wrench(side: str) -> dict` — Latest filtered FT wrench (/…/wrench_filtered; COMPLIANCE only).
 - `get_hand_tactile(side: str, finger: str) -> 'UInt8MultiArray | Dict[str, UInt8MultiArray]'`
-- `enter_compliance() -> None` — Enter COMPLIANCE FSM (auto HOLD transit via send_fsm_command).
-- `set_compliance_force(task_selection: Sequence[float], force_setpoint: Sequence[float], force_xmax_lin: float | None = None, force_xmax_ang: float | None = None) -> None`
-- `call_compliance_zero_wrench(timeout_sec: float = 5.0) -> None` — Request FT zero calibration (Trigger). Does not wait for zero_cal_done.
 - `send_mode_command(command: str) -> None`
 - `mode_command_matches_wbc_state(command: str) -> bool | None`
 - `mode_commands_match_wbc_state(commands: list[str] | tuple[str, ...]) -> bool | None` — 对照 ``current_state`` 判断一组 mode 是否全部生效。
