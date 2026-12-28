@@ -11,6 +11,7 @@ from ros2_robot_interface.utils.topic_namespace import (
     relativize_config_topics_for_namespace,
     resolve_core_topic,
     resolve_scoped_or_global,
+    resolve_service_name,
     scope_names,
     to_node_relative_topic,
     topic_prefix_from_robot_description,
@@ -235,3 +236,47 @@ def test_robot_description_list_filters_by_type_and_suffix():
         "/cr5/robot_description",
         "/robot_description",
     ]
+
+
+def test_resolve_service_name_respects_namespace_and_topic_prefix():
+    # Single-robot root
+    assert resolve_service_name("execute_left_circle") == "execute_left_circle"
+    assert resolve_service_name("/execute_left_circle") == "/execute_left_circle"
+
+    # Node in namespace → stay relative (or strip matching namespace prefix)
+    assert (
+        resolve_service_name("execute_left_circle", namespace="g1d_01")
+        == "execute_left_circle"
+    )
+    assert (
+        resolve_service_name("execute_left_circle", namespace="g1d_01", topic_prefix="/g1d_01")
+        == "execute_left_circle"
+    )
+    assert (
+        resolve_service_name("/g1d_01/execute_left_circle", namespace="g1d_01")
+        == "execute_left_circle"
+    )
+    # Foreign absolute path outside node namespace stays untouched
+    assert (
+        resolve_service_name("/shared/execute_left_circle", namespace="g1d_01")
+        == "/shared/execute_left_circle"
+    )
+
+    # Root node with topic_prefix → scope under prefix without double-prefixing
+    assert (
+        resolve_service_name("execute_left_circle", topic_prefix="/g1d_01")
+        == "/g1d_01/execute_left_circle"
+    )
+    assert (
+        resolve_service_name("execute_left_circle", topic_prefix="g1d_01")
+        == "/g1d_01/execute_left_circle"
+    )
+    assert (
+        resolve_service_name("/execute_left_circle", topic_prefix="/g1d_01")
+        == "/g1d_01/execute_left_circle"
+    )
+    assert (
+        resolve_service_name("/g1d_01/execute_left_circle", topic_prefix="/g1d_01")
+        == "/g1d_01/execute_left_circle"
+    )
+    assert resolve_service_name("") == ""

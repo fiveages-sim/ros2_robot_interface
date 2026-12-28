@@ -134,6 +134,8 @@ class ROS2RobotInterface(
         self.compliance_zero_wrench_client: Client | None = None
         self.target_path_pub: Publisher | None = None
         self.execute_path_client: Client | None = None
+        self.left_circle_client: Client | None = None
+        self.right_circle_client: Client | None = None
         self.body_joint_trajectory_action_client: ActionClient | None = None
         self.joint_trajectory_action_client: ActionClient | None = None
         self.movel_action_client: ActionClient | None = None

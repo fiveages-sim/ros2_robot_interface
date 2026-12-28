@@ -601,7 +601,7 @@ result = interface.execute_movel_action("left", goal, duration=3.0, frame_id="ar
 
 #### `execute_movec_action_three_point(arm_name, midpoint_pose, endpoint_pose, rotate_angle=0.0, *, duration=6.0, ...) -> Any`
 
-**功能：** 三点法圆弧笛卡尔运动（MoveC）。
+**功能：** 三点法圆弧笛卡尔运动（MoveC，走 `ocs2_arm_controller` 的 MOVEJ+IK Action）。全身运控 `ocs2_wbc_controller` 或需在 `FSM_OCS2` 下结合腰部/底盘协同画圆时，请使用下文的 `execute_circle` / `execute_circle_parametric` / `execute_circle_three_point`（`ExecuteCircle` Service）。
 
 **原理：**
 - 类型：Action
@@ -2776,7 +2776,62 @@ print(f"execute_path success: {ok}")
 
 **功能：** 只更新右臂笛卡尔路径，左臂保持当前参考。
 
-**原理：** 包装 `execute_path(..., left_poses=[])`，同一 Service `execute_path`。
+**原理：** 包装 `execute_path(..., left_poses=[])`，同一 Service `config.execute_path_service_name`（默认 `execute_path`）。
+
+#### `wait_for_circle_service(arm: str = "left", timeout: float = 5.0) -> bool`
+
+**功能：** 等待指定手臂的 OCS2/WBC 圆弧轨迹服务（`ExecuteCircle`）就绪。
+
+**原理：**
+- 类型：Service（探测服务是否上线）
+- 名称：左臂 `config.left_circle_service_name`（默认 `execute_left_circle`），右臂 `config.right_circle_service_name`（默认 `execute_right_circle`）；按 `namespace` / `topic_prefix` 自动解析作用域
+- 类型：`arms_ros2_control_msgs/srv/ExecuteCircle`
+- client 未创建（如单臂模式查右臂，或配置设为 `None`）时返回 `False`；若控制器编译时未启用 `lina_planning`，该服务不会注册，探测返回 `False`
+
+#### `execute_circle(arm, *, center=None, axis=None, rotate_angle=0.0, midpoint_pose=None, endpoint_pose=None, use_three_point=False, use_slerp_for_orientation=False, project_center_to_start_plane=True, duration=3.0, time_mode=True, frame_id=None, max_linear_velocity=None, max_linear_acceleration=None, max_linear_jerk=None, max_angular_velocity=None, max_angular_acceleration=None, max_angular_jerk=None, auto_switch_fsm=True, service_timeout=5.0, tf_timeout=0.5, wait=False, wait_timeout=None, min_wait_ratio=0.8, pose_threshold=None, orient_threshold=None, poll_period=0.05, time_now_fn=None, sleep_fn=None) -> CircleExecutionResult`
+
+**功能：** 在 `FSM_OCS2` 下通过 `ExecuteCircle` Service 执行整段连续 Double-S 笛卡尔圆弧轨迹（支持 `ocs2_wbc_controller` 全身协同及 `ocs2_arm_controller`）。
+
+**原理：**
+- 类型：Service
+- 名称：`config.left_circle_service_name` / `config.right_circle_service_name`（默认 `execute_left_circle` / `execute_right_circle`）
+- 类型：`arms_ros2_control_msgs/srv/ExecuteCircle`（请求内嵌 `CircleMessage`）
+- 隐式 FSM：`auto_switch_fsm=True` 时切到 OCS2（`FSM_OCS2`），保持腰部/底盘等全身模式状态
+- 客户端保护：
+  - 未传 `frame_id` 时自动继承 `PoseStamped.header.frame_id` 或控制器 `arm_handler.get_frame_id()`；跨坐标系时在 Python 侧用 TF 预变换到控制器 base frame（包含参数法 `endpoint_pose` 的姿态四元数）
+  - 参数法支持带符号 `rotate_angle`（负角度自动反转 `axis`）；默认 `project_center_to_start_plane=True`，将圆心投影到过起点的旋转轴正交平面，避免倾斜圆弧
+  - 调用前校验零半径、极小转角（`< 0.001 rad`）、三点共线、速度模式六项限值完整等条件，并在调用失败/超时时恢复旧 target 缓存
+- 注意：执行期间不要并行向另一臂、腰部、头部或底盘下发新的 OCS2 位姿目标（底层 `PoseBasedReferenceManager` 未同步该臂的 reference buffer，并行目标会重建并打断正在执行的圆弧）
+
+**参数：**
+- `arm` (`str`): `"left"` 或 `"right"`
+- 参数法（`use_three_point=False`）：`center`（圆心，米）、`axis`（旋转轴，自动归一化）、`rotate_angle`（弧度，支持正负号，`abs >= 0.001`）、可选 `endpoint_pose`（仅在 `use_slerp_for_orientation=True` 时必传，提供终点姿态）、`project_center_to_start_plane`（默认 `True`）
+- 三点法（`use_three_point=True`）：`midpoint_pose`、`endpoint_pose`（`Pose` 或 `PoseStamped`），可选 `rotate_angle`（`0.0` 表示按三点几何自动计算）
+- 规划参数：`duration`（默认 `3.0` 秒，`time_mode=True` 须 `> 0.01`）、`time_mode`（`True` 按时间；`False` 按速度模式，此时六个 `max_*` 均须为正）、`use_slerp_for_orientation`（默认 `False`）、`frame_id`（坐标系，默认自动推导）
+- 同步等待参数：`wait`（默认 `False`，非阻塞；`True` 时先等待至少 `estimated_duration * min_wait_ratio` 再轮询 `wait_until_arrive`，避免 360° 整圆在起点误判到位）、`wait_timeout`、`min_wait_ratio`（默认 `0.8`）、`pose_threshold`、`orient_threshold`、`poll_period`（默认 `0.05`）、`time_now_fn` / `sleep_fn`（支持仿真时钟注入）
+
+**返回值：**
+- `CircleExecutionResult(success, estimated_duration, message)`（`NamedTuple`，既支持 `ok, dur, msg = ...` 解包，也支持 `.success` / `.estimated_duration` / `.message` 属性访问）
+
+#### `execute_circle_parametric(arm, center, axis, rotate_angle, *, endpoint_pose=None, use_slerp_for_orientation=False, project_center_to_start_plane=True, duration=3.0, time_mode=True, frame_id=None, ...) -> CircleExecutionResult`
+
+**功能：** 参数法（圆心 / 旋转轴 / 转角）OCS2/WBC 圆弧快捷入口，位置参数强约束必填项。
+
+**原理：** 包装 `execute_circle(arm, center=center, axis=axis, rotate_angle=rotate_angle, use_three_point=False, ...)`。
+
+#### `execute_circle_three_point(arm, midpoint_pose, endpoint_pose, rotate_angle=0.0, *, use_slerp_for_orientation=False, duration=3.0, time_mode=True, frame_id=None, ...) -> CircleExecutionResult`
+
+**功能：** 三点法（当前起点 / 中点 / 终点）OCS2/WBC 圆弧快捷入口。
+
+**原理：** 包装 `execute_circle(arm, midpoint_pose=midpoint_pose, endpoint_pose=endpoint_pose, rotate_angle=rotate_angle, use_three_point=True, ...)`。
+
+#### `execute_left_circle(**kwargs) -> CircleExecutionResult`
+
+**功能：** 左臂 OCS2/WBC 圆弧快捷入口，等价于 `execute_circle("left", **kwargs)`。
+
+#### `execute_right_circle(**kwargs) -> CircleExecutionResult`
+
+**功能：** 右臂 OCS2/WBC 圆弧快捷入口，等价于 `execute_circle("right", **kwargs)`。
 
 #### `send_joint_trajectory(joint_names: List[str], waypoints: List[List[float]], movej_trajectory_duration: float | None = None, movej_trajectory_blend_ratio: float | None = None) -> None`
 
@@ -3179,6 +3234,7 @@ interface.set_node_parameters(interface.body_controller, {"waist_lifting_duratio
 | `send_target_stamped` / `send_relative` / `send_dual_arm_target_stamped` / `send_body_target_stamped` / `send_body_relative` | `arm_controller` | `movel_duration`、`movel_max_linear_*` / `movel_max_angular_*`、`movel_auto_extend_duration`、`movel_sample_interval`；方法显式提供时长时先写入节点参数 |
 | `send_target_path`（已弃用） | `arm_controller` | `movel_trajectory_duration` |
 | `execute_path` / `execute_left_path` / `execute_right_path` | `arm_controller` | Service 字段 `trajectory_duration`；值为 `0` 时回退 `movel_trajectory_duration` |
+| `execute_circle` / `execute_circle_parametric` / `execute_circle_three_point` / `execute_left_circle` / `execute_right_circle` | `arm_controller` | Service 字段 `duration` / `time_mode` / 六项 `max_*`（`time_mode=True` 时需六项全正才覆盖默认限值；`time_mode=False` 须全正） |
 | `send_joint_positions`、`send_head_joint_positions`、`send_body_joint_positions`、`send_*_hand_joint_positions`、`send_dual_arm_joint_positions`、`send_coordinated_joint_positions` | 各控制器 | `movej_duration`、`movej_interpolation_type`（`linear` / `tanh` / `doubles`）、`movej_tanh_scale` |
 | `send_joint_trajectory` | `arm_controller` | `movej_trajectory_duration`（方法参数会先写入）、`movej_trajectory_blend_ratio` |
 | `send_body_joint_trajectory` | `body_joint_controller` | `movej_trajectory_duration`（方法参数会先写入）、`movej_trajectory_blend_ratio` |

@@ -59,6 +59,9 @@ _机器人控制类型_
 | `movel_action_name` | `str | None` | `'/ocs2_arm_controller/execute_linear'` |
 | `movec_action_name` | `str | None` | `'/ocs2_arm_controller/execute_circle_use_ik'` |
 | `waist_lifting_pose_action_name` | `str | None` | `None` |
+| `execute_path_service_name` | `str | None` | `'execute_path'` |
+| `left_circle_service_name` | `str | None` | `'execute_left_circle'` |
+| `right_circle_service_name` | `str | None` | `'execute_right_circle'` |
 | `joint_names` | `list[str]` | `field(default_factory=lambda: ['body_joint1', 'body_joint2', 'body_joint3', 'body_joint4', 'left_joint1', 'left_joint2', 'left_joint3', 'left_joint4', 'left_joint5', 'left_joint6', 'left_joint7', 'right_joint1', 'right_joint2', 'right_joint3', 'right_joint4', 'right_joint5', 'right_joint6', 'right_joint7', 'head_joint1', 'head_joint2'])` |
 | `gripper_enabled` | `bool` | `True` |
 | `gripper_joint_name` | `str` | `'gripper_joint'` |
@@ -423,10 +426,16 @@ _Dual-arm, coordinated, and trajectory joint commands._
 
 ## module `ros2_robot_interface.interface.motion_actions`
 
+## `CircleExecutionResult`
+
+_Result of an OCS2/WBC ``ExecuteCircle`` service call._
+
+
 ## `MotionActionMixin`
 
 _Cartesian and joint-trajectory action clients._
 
+- `wait_for_circle_service(arm: str = 'left', timeout: float = 5.0) -> bool` — Wait for the OCS2/WBC ``ExecuteCircle`` service of the given arm.
 - `wait_for_movel_action_server(timeout: float = 5.0) -> bool` — Wait for the configured parameterized MOVL action server.
 - `wait_for_movec_action_server(timeout: float = 5.0) -> bool` — Wait for the configured parameterized MOVC action server.
 - `wait_for_waist_lifting_pose_action_server(timeout: float = 5.0) -> bool` — 等待腰部位姿 action server 可用。
@@ -443,6 +452,11 @@ _Cartesian and joint-trajectory action clients._
 - `execute_path(left_poses: List[Pose | PoseStamped], right_poses: List[Pose | PoseStamped], trajectory_duration: float = 0.0, frame_id: Optional[str] = 'arm_base') -> bool`
 - `execute_left_path(left_poses: List[Pose | PoseStamped], trajectory_duration: float = 0.0, frame_id: Optional[str] = 'arm_base') -> bool` — Execute a left-arm Cartesian path while the right arm keeps its current reference.
 - `execute_right_path(right_poses: List[Pose | PoseStamped], trajectory_duration: float = 0.0, frame_id: Optional[str] = 'arm_base') -> bool` — Execute a right-arm Cartesian path while the left arm keeps its current reference.
+- `execute_circle(arm: str, *, center: Optional[Point | Tuple[float, float, float]] = None, axis: Optional[Vector3 | Tuple[float, float, float]] = None, rotate_angle: float = 0.0, midpoint_pose: Optional[Pose | PoseStamped] = None, endpoint_pose: Optional[Pose | PoseStamped] = None, use_three_point: bool = False, use_slerp_for_orientation: bool = False, project_center_to_start_plane: bool = True, duration: float = 3.0, time_mode: bool = True, frame_id: Optional[str] = None, max_linear_velocity: Optional[float] = None, max_linear_acceleration: Optional[float] = None, max_linear_jerk: Optional[float] = None, max_angular_velocity: Optional[float] = None, max_angular_acceleration: Optional[float] = None, max_angular_jerk: Optional[float] = None, auto_switch_fsm: bool = True, service_timeout: float = 5.0, tf_timeout: float = 0.5, wait: bool = False, wait_timeout: Optional[float] = None, min_wait_ratio: float = 0.8, pose_threshold: Optional[float] = None, orient_threshold: Optional[float] = None, poll_period: float = 0.05, time_now_fn: Optional[Callable[[], float]] = None, sleep_fn: Optional[Callable[[float], None]] = None) -> CircleExecutionResult` — Execute a smooth OCS2/WBC circular-arc trajectory via ``execute_{left,right}_circle``.
+- `execute_circle_parametric(arm: str, center: Point | Tuple[float, float, float], axis: Vector3 | Tuple[float, float, float], rotate_angle: float, *, endpoint_pose: Optional[Pose | PoseStamped] = None, use_slerp_for_orientation: bool = False, project_center_to_start_plane: bool = True, duration: float = 3.0, time_mode: bool = True, frame_id: Optional[str] = None, max_linear_velocity: Optional[float] = None, max_linear_acceleration: Optional[float] = None, max_linear_jerk: Optional[float] = None, max_angular_velocity: Optional[float] = None, max_angular_acceleration: Optional[float] = None, max_angular_jerk: Optional[float] = None, auto_switch_fsm: bool = True, service_timeout: float = 5.0, tf_timeout: float = 0.5, wait: bool = False, wait_timeout: Optional[float] = None, min_wait_ratio: float = 0.8, pose_threshold: Optional[float] = None, orient_threshold: Optional[float] = None, poll_period: float = 0.05, time_now_fn: Optional[Callable[[], float]] = None, sleep_fn: Optional[Callable[[float], None]] = None) -> CircleExecutionResult` — Execute a parametric (center / axis / angle) OCS2/WBC circular arc.
+- `execute_circle_three_point(arm: str, midpoint_pose: Pose | PoseStamped, endpoint_pose: Pose | PoseStamped, rotate_angle: float = 0.0, *, use_slerp_for_orientation: bool = False, duration: float = 3.0, time_mode: bool = True, frame_id: Optional[str] = None, max_linear_velocity: Optional[float] = None, max_linear_acceleration: Optional[float] = None, max_linear_jerk: Optional[float] = None, max_angular_velocity: Optional[float] = None, max_angular_acceleration: Optional[float] = None, max_angular_jerk: Optional[float] = None, auto_switch_fsm: bool = True, service_timeout: float = 5.0, tf_timeout: float = 0.5, wait: bool = False, wait_timeout: Optional[float] = None, min_wait_ratio: float = 0.8, pose_threshold: Optional[float] = None, orient_threshold: Optional[float] = None, poll_period: float = 0.05, time_now_fn: Optional[Callable[[], float]] = None, sleep_fn: Optional[Callable[[float], None]] = None) -> CircleExecutionResult` — Execute a three-point (start / midpoint / endpoint) OCS2/WBC circular arc.
+- `execute_left_circle(**kwargs: Any) -> CircleExecutionResult` — Execute a left-arm OCS2/WBC circular-arc trajectory via ``execute_left_circle``.
+- `execute_right_circle(**kwargs: Any) -> CircleExecutionResult` — Execute a right-arm OCS2/WBC circular-arc trajectory via ``execute_right_circle``.
 - `send_dual_arm_target_stamped(left_pose: Pose, right_pose: Pose, frame_id: str = 'arm_base', body_pose: Optional[Pose] = None, body_frame_id: str = 'base_footprint', body_mode: Optional[str] = None, movel_duration: Optional[float] = None) -> None`
 - `send_cartesian_velocity(linear: Tuple[float, float, float], angular: Tuple[float, float, float]) -> None`
 
@@ -455,7 +469,7 @@ _Optional Nav2 NavigateToPose support._
 - `nav_enabled() -> bool` (property) — True 表示 Nav2 已检测到并可用。
 - `send_nav_goal(x: float, y: float, yaw: float, *, frame_id: str = 'map') -> None`
 - `check_nav_arrived() -> Optional[bool]`
-- `wait_nav_arrived(timeout: float = 60.0, poll_period: float = 0.1, time_now_fn: Optional[Callable[[], float]] = None, sleep_fn: Optional[Callable[[float], None]] = None) -> bool`
+- `wait_nav_arrived(timeout: float = 60.0, poll_period: float = 0.1, time_now_fn: Optional[Callable[[], float]] = None, sleep_fn: Optional[Callable[[float], None]] = None, goal_accept_timeout: float = 3.0) -> bool`
 - `navigate_to_pose(x: float, y: float, yaw: float, *, frame_id: str = 'map', timeout: float = 60.0, poll_period: float = 0.1, time_now_fn: Optional[Callable[[], float]] = None, sleep_fn: Optional[Callable[[float], None]] = None) -> bool`
 
 ## module `ros2_robot_interface.interface.transforms`
@@ -615,6 +629,7 @@ _Compare timestamps only within the same parent/child TF edge._
 - `scope_names(names: Sequence[str], prefix: str) -> List[str]` — Keep names under ``prefix`` and strip that prefix for absolute-path matching.
 - `prefixed_name(name: str, prefix: str) -> str` — Join ``prefix`` with an absolute topic/action ``name`` (``name`` starts with ``/``).
 - `controller_topic(controller_name: str, suffix: str, *, namespace: str = '', topic_prefix: str = '') -> str` — Build a controller child topic under an optional robot namespace/prefix.
+- `resolve_service_name(service_name: str, *, namespace: str = '', topic_prefix: str = '') -> str` — Resolve a ROS 2 service name under an optional node ``namespace`` or ``topic_prefix``.
 - `strip_topic_prefix(name: str, prefix: str) -> str` — Strip one or more leading ``prefix`` segments from an absolute topic name.
 - `path_exists_in_graph(path: str, available: Iterable[str]) -> bool` — True if ``path`` is listed, or any graph name is under ``path/`` (prefix topics).
 - `resolve_scoped_or_global(base_name: str, prefix: str, available: Iterable[str], *, allow_global_fallback: bool) -> str` — Prefer ``prefix + base_name`` when present; optionally fall back to global ``base_name``.

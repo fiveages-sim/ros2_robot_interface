@@ -121,6 +121,13 @@ class ROS2RobotInterfaceConfig:
     movel_action_name: str | None = "/ocs2_arm_controller/execute_linear"  # 带参数/反馈的 MOVEL action
     movec_action_name: str | None = "/ocs2_arm_controller/execute_circle_use_ik"  # 带参数/反馈的 MOVEC action
     waist_lifting_pose_action_name: str | None = None  # 【可自动检测】腰部位姿 action，例如 "/ocs2_wbc_controller/waist_lifting_pose" 或 "/body_joint_controller/waist_lifting_pose"
+
+    # ============================================================================
+    # OCS2/WBC 笛卡尔轨迹 Service（可选，可配置覆盖或设为 None 禁用）
+    # ============================================================================
+    execute_path_service_name: str | None = "execute_path"  # 双臂/单臂连续路点 ExecutePath service
+    left_circle_service_name: str | None = "execute_left_circle"  # 左臂 OCS2/WBC 圆弧 ExecuteCircle service
+    right_circle_service_name: str | None = "execute_right_circle"  # 右臂 OCS2/WBC 圆弧 ExecuteCircle service
     
     # ============================================================================
     # 关节配置（未使用，预留）
