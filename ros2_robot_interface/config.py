@@ -122,6 +122,12 @@ class ROS2RobotInterfaceConfig:
     movel_action_name: str | None = "/ocs2_arm_controller/execute_linear"  # 带参数/反馈的 MOVEL action
     movec_action_name: str | None = "/ocs2_arm_controller/execute_circle_use_ik"  # 带参数/反馈的 MOVEC action
     waist_lifting_pose_action_name: str | None = None  # 【可自动检测】腰部位姿 action，例如 "/ocs2_wbc_controller/waist_lifting_pose" 或 "/body_joint_controller/waist_lifting_pose"
+
+    # ============================================================================
+    # OCS2/WBC 笛卡尔轨迹 Service（可选，可配置覆盖或设为 None 禁用）
+    # ============================================================================
+    left_circle_service_name: str | None = "execute_left_circle"  # 左臂 OCS2/WBC 圆弧 ExecuteCircle service
+    right_circle_service_name: str | None = "execute_right_circle"  # 右臂 OCS2/WBC 圆弧 ExecuteCircle service
     
     # ============================================================================
     # 关节配置（未使用，预留）
@@ -167,8 +173,8 @@ class ROS2RobotInterfaceConfig:
     gripper_min_position: float = 0.0     # 夹爪完全闭合时的关节位置（最小行程，单位：rad 或 m，取决于硬件）
     gripper_max_position: float = 0.0384  # 夹爪完全打开时的关节位置（最大行程，单位：rad 或 m，取决于硬件）
     # 【自动检测】夹爪控制器名称（系统会在 connect() 时自动检测，不应手动设置）
-    left_gripper_controller_name: str | None = None  # 【自动检测】左臂夹爪控制器名称（自动检测：hand_controller、left_hand_controller 或 left_gripper_controller）
-    right_gripper_controller_name: str | None = None  # 【自动检测】右臂夹爪控制器名称（自动检测：right_hand_controller 或 right_gripper_controller）
+    left_gripper_controller_name: str | None = None  # 【自动检测】左臂夹爪/吸盘控制器名称（hand_controller、left_hand_controller、left_gripper_controller、left_suction_controller、suction_controller）
+    right_gripper_controller_name: str | None = None  # 【自动检测】右臂夹爪/吸盘控制器名称（right_hand_controller、right_gripper_controller、right_suction_controller）
     left_gripper_target_percent_topic: str | None = None  # 【自动检测】左臂夹爪百分比控制话题，例如 "/left_gripper_controller/target_percent"
     right_gripper_target_percent_topic: str | None = None  # 【自动检测】右臂夹爪百分比控制话题，例如 "/right_gripper_controller/target_percent"
     

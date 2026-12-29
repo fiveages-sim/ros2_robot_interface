@@ -24,6 +24,7 @@ from arms_ros2_control_msgs.action import (
     WaistLiftingPose,
 )
 from arms_ros2_control_msgs.msg import WbcCapability, WbcCurrentState
+from arms_ros2_control_msgs.srv import ExecuteCircle
 from ..utils.exceptions import ROS2AlreadyConnectedError, ROS2NotConnectedError
 from ..handler import ArmHandler, ArmType, GripperHandler, GripperType, HandTactileHandler, HandType
 from ..utils.discovery import (
@@ -32,7 +33,16 @@ from ..utils.discovery import (
     discover_actions as _discover_actions,
     discover_topics as _discover_topics,
 )
-from ..utils.topic_namespace import apply_prefix_to_config_paths, relativize_config_topics_for_namespace, resolve_core_topic, resolve_scoped_or_global, robot_description_topic_for_prefix, scope_names, to_node_relative_topic
+from ..utils.topic_namespace import (
+    apply_prefix_to_config_paths,
+    relativize_config_topics_for_namespace,
+    resolve_core_topic,
+    resolve_scoped_or_global,
+    resolve_service_name,
+    robot_description_topic_for_prefix,
+    scope_names,
+    to_node_relative_topic,
+)
 from ..utils.rclpy_context import ensure_rclpy_context
 from .auto_detect import detect_configuration
 from .clock_watch import _ClockWatchTfBuffer
@@ -808,6 +818,16 @@ class ConnectionMixin:
             self.get_fsm_state,
         )
         self.left_arm_handler.initialize()
+        if self.config.left_circle_service_name:
+            left_circle_service = resolve_service_name(
+                self.config.left_circle_service_name,
+                namespace=core.node_namespace,
+                topic_prefix=topic_prefix,
+            )
+            self.left_circle_client = self.robot_node.create_client(
+                ExecuteCircle, left_circle_service
+            )
+            logger.debug(f"Created left circle service client: {left_circle_service}")
 
         if is_dual_arm_detected and self.config.right_end_effector_pose_topic:
             self.right_arm_handler = ArmHandler(
@@ -824,6 +844,16 @@ class ConnectionMixin:
                 topic_names_full,
                 allow_global_fallback=False,
             )
+            if self.config.right_circle_service_name:
+                right_circle_service = resolve_service_name(
+                    self.config.right_circle_service_name,
+                    namespace=core.node_namespace,
+                    topic_prefix=topic_prefix,
+                )
+                self.right_circle_client = self.robot_node.create_client(
+                    ExecuteCircle, right_circle_service
+                )
+                logger.debug(f"Created right circle service client: {right_circle_service}")
             self.dual_target_stamped_pub = self.robot_node.create_publisher(
                 Path, dual_target_stamped_topic, 10
             )
@@ -1112,6 +1142,8 @@ class ConnectionMixin:
         self._destroy_named("compliance_zero_wrench_client")
         self._cleanup_named("left_arm_handler", "right_arm_handler")
         self._destroy_named(
+            "left_circle_client",
+            "right_circle_client",
             "body_joint_trajectory_action_client",
             "joint_trajectory_action_client",
             "cartesian_trajectory_action_client",

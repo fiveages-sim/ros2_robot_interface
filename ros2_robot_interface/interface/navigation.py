@@ -150,6 +150,7 @@ class NavigationMixin:
         poll_period: float = 0.1,
         time_now_fn: Optional[Callable[[], float]] = None,
         sleep_fn: Optional[Callable[[float], None]] = None,
+        goal_accept_timeout: float = 3.0,
     ) -> bool:
         now_fn = time_now_fn or time.monotonic
         wait_fn = sleep_fn or time.sleep
@@ -160,6 +161,18 @@ class NavigationMixin:
             if status is True:
                 return True
             if status is False:
+                return False
+            if (
+                goal_accept_timeout > 0.0
+                and self._nav_goal_handle is None
+                and self._nav_goal_future is not None
+                and not self._nav_goal_future.done()
+                and (now_fn() - start) > goal_accept_timeout
+            ):
+                logger.warning(
+                    f"Nav2 goal acceptance timed out after {goal_accept_timeout:.1f}s "
+                    "(action server may be resetting)"
+                )
                 return False
             wait_fn(max(0.0, poll_period))
 

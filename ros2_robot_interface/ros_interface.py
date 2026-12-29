@@ -132,6 +132,8 @@ class ROS2RobotInterface(
         self._latest_wrench_filtered_left: Dict[str, Any] | None = None
         self._latest_wrench_filtered_right: Dict[str, Any] | None = None
         self.compliance_zero_wrench_client: Client | None = None
+        self.left_circle_client: Client | None = None
+        self.right_circle_client: Client | None = None
         self.body_joint_trajectory_action_client: ActionClient | None = None
         self.joint_trajectory_action_client: ActionClient | None = None
         self.cartesian_trajectory_action_client: ActionClient | None = None

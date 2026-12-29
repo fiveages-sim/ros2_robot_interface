@@ -28,6 +28,7 @@ __version__ = "0.1.0"
 # NumPy 1.x and can abort the process under NumPy 2.x.
 _LAZY_EXPORTS = {
     "ROS2RobotInterface": ".ros_interface",
+    "CircleExecutionResult": ".interface.motion_actions",
     "BoxFovEstimate": ".dynamics",
     "BoxFovEstimatorError": ".dynamics",
     "CameraIntrinsics": ".dynamics",
@@ -40,6 +41,7 @@ _LAZY_EXPORTS = {
 
 __all__ = [
     "ROS2RobotInterface",
+    "CircleExecutionResult",
     "ROS2RobotInterfaceConfig",
     "ControlType",
     "FSM_HOME",

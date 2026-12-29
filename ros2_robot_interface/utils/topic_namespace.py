@@ -103,6 +103,46 @@ def controller_topic(
     return f"/{leaf}"
 
 
+def resolve_service_name(
+    service_name: str,
+    *,
+    namespace: str = "",
+    topic_prefix: str = "",
+) -> str:
+    """Resolve a ROS 2 service name under an optional node ``namespace`` or ``topic_prefix``.
+
+    Examples (``service_name='execute_left_circle'``):
+        namespace ``''``, topic_prefix ``''`` → ``'execute_left_circle'``
+        namespace ``'g1d'``, topic_prefix ``''`` → ``'execute_left_circle'``
+            (node lives in ``/g1d``, so relative resolves to ``/g1d/execute_left_circle``)
+        namespace ``''``, topic_prefix ``'/g1d'`` → ``'/g1d/execute_left_circle'``
+        service_name ``'/g1d/execute_left_circle'``, namespace ``'g1d'`` → ``'execute_left_circle'``
+    """
+    raw = (service_name or "").strip()
+    if not raw:
+        return ""
+
+    ns = (namespace or "").strip("/")
+    prefix = (topic_prefix or "").rstrip("/")
+    if prefix and not prefix.startswith("/"):
+        prefix = f"/{prefix}"
+
+    if raw.startswith("/"):
+        if ns:
+            return to_node_relative_topic(raw, ns)
+        if prefix:
+            unscoped = strip_topic_prefix(raw, prefix)
+            return prefixed_name(unscoped, prefix)
+        return raw
+
+    if ns:
+        return to_node_relative_topic(raw, ns)
+    if prefix:
+        leaf = strip_topic_prefix(f"/{raw}", prefix).lstrip("/")
+        return f"{prefix}/{leaf}"
+    return raw
+
+
 def strip_topic_prefix(name: str, prefix: str) -> str:
     """Strip one or more leading ``prefix`` segments from an absolute topic name.
 

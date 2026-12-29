@@ -3,7 +3,8 @@
 import logging
 import math
 import threading
-from typing import Any, Callable, List, Optional, Tuple
+import time
+from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
@@ -18,14 +19,53 @@ from arms_ros2_control_msgs.action import (
     MovecUseIK,
 )
 from arms_ros2_control_msgs.msg import CartesianWaypoint, CircleMessage, JointWaypoint, LinearMessage
+from arms_ros2_control_msgs.srv import ExecuteCircle
 from ..utils.exceptions import ROS2NotConnectedError
 from ..utils.quat_pose import quat_multiply, quat_normalize, rotate_vector_by_quat
 
 logger = logging.getLogger(__name__)
 
+_CIRCLE_MIN_ANGLE_RAD = 1.0e-3
+_CIRCLE_MIN_DURATION_SEC = 0.01
+_CIRCLE_MIN_RADIUS_M = 1.0e-4
+_CIRCLE_MIN_POINT_DIST_M = 1.0e-5
+_CIRCLE_MIN_CROSS_NORM = 1.0e-6
+
+_CIRCLE_LIMIT_FIELDS = (
+    "max_linear_velocity",
+    "max_linear_acceleration",
+    "max_linear_jerk",
+    "max_angular_velocity",
+    "max_angular_acceleration",
+    "max_angular_jerk",
+)
+
+
+class CircleExecutionResult(NamedTuple):
+    """Result of an OCS2/WBC ``ExecuteCircle`` service call.
+
+    Inherits from ``tuple`` so ``ok, estimated_duration, message = iface.execute_circle(...)``
+    unpacking remains compatible alongside attribute access.
+    """
+
+    success: bool
+    estimated_duration: float
+    message: str
+
 
 class MotionActionMixin:
     """Cartesian and joint-trajectory action clients."""
+
+    def wait_for_circle_service(self, arm: str = "left", timeout: float = 5.0) -> bool:
+        """Wait for the OCS2/WBC ``ExecuteCircle`` service of the given arm."""
+        _, client, _, _ = self._resolve_circle_arm(arm)
+        if client is None:
+            return False
+        if client.service_is_ready():
+            return True
+        if timeout <= 0.0:
+            return False
+        return bool(client.wait_for_service(timeout_sec=float(timeout)))
 
     def wait_for_movel_action_server(self, timeout: float = 5.0) -> bool:
         """Wait for the configured parameterized MOVL action server."""
@@ -961,6 +1001,667 @@ class MotionActionMixin:
             timeout=timeout,
             wait_for_server_timeout=wait_for_server_timeout,
         )
+
+    def _resolve_circle_arm(self, arm: str) -> Tuple[str, Any, Any, str]:
+        arm_norm = str(arm).strip().lower()
+        if arm_norm == "left":
+            return (
+                "left",
+                self.left_circle_client,
+                self.left_arm_handler,
+                self.config.left_circle_service_name or "execute_left_circle",
+            )
+        if arm_norm == "right":
+            return (
+                "right",
+                self.right_circle_client,
+                self.right_arm_handler,
+                self.config.right_circle_service_name or "execute_right_circle",
+            )
+        raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
+
+    @staticmethod
+    def _normalize_frame_id(frame_id: Optional[str]) -> Optional[str]:
+        if frame_id is None:
+            return None
+        cleaned = str(frame_id).strip().lstrip("/")
+        return cleaned or None
+
+    @staticmethod
+    def _finite_vec3(value: Any, field_name: str) -> Tuple[float, float, float]:
+        if isinstance(value, (Point, Vector3)):
+            coords = (float(value.x), float(value.y), float(value.z))
+        else:
+            try:
+                if len(value) != 3:
+                    raise ValueError
+                coords = (float(value[0]), float(value[1]), float(value[2]))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{field_name} must be a 3D vector or Point/Vector3") from exc
+        if not all(math.isfinite(v) for v in coords):
+            raise ValueError(f"{field_name} must contain only finite numbers, got {coords!r}")
+        return coords
+
+    @classmethod
+    def _finite_pose_parts(
+        cls, pose_like: Pose | PoseStamped, field_name: str
+    ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float, float]]:
+        pose = cls._pose_from_pose_like(pose_like)
+        pos = (float(pose.position.x), float(pose.position.y), float(pose.position.z))
+        quat_raw = (
+            float(pose.orientation.x),
+            float(pose.orientation.y),
+            float(pose.orientation.z),
+            float(pose.orientation.w),
+        )
+        if not all(math.isfinite(v) for v in pos + quat_raw):
+            raise ValueError(f"{field_name} contains non-finite position or orientation values")
+        q_norm = math.sqrt(sum(c * c for c in quat_raw))
+        if q_norm < 1e-9:
+            raise ValueError(f"{field_name} orientation quaternion cannot have zero norm")
+        quat = (
+            quat_raw[0] / q_norm,
+            quat_raw[1] / q_norm,
+            quat_raw[2] / q_norm,
+            quat_raw[3] / q_norm,
+        )
+        return pos, quat
+
+    @staticmethod
+    def _tf_translation_and_quat(
+        transform: Any,
+    ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float, float]]:
+        t = transform.transform.translation
+        r = transform.transform.rotation
+        return (
+            (float(t.x), float(t.y), float(t.z)),
+            quat_normalize((float(r.x), float(r.y), float(r.z), float(r.w))),
+        )
+
+    @classmethod
+    def _transform_point_with_tf(
+        cls, point: Tuple[float, float, float], transform: Any
+    ) -> Tuple[float, float, float]:
+        trans, q_tf = cls._tf_translation_and_quat(transform)
+        rot = rotate_vector_by_quat(point, q_tf)
+        return (rot[0] + trans[0], rot[1] + trans[1], rot[2] + trans[2])
+
+    @classmethod
+    def _transform_vector_with_tf(
+        cls, vec: Tuple[float, float, float], transform: Any
+    ) -> Tuple[float, float, float]:
+        _, q_tf = cls._tf_translation_and_quat(transform)
+        return rotate_vector_by_quat(vec, q_tf)
+
+    @classmethod
+    def _transform_quat_with_tf(
+        cls, quat_xyzw: Tuple[float, float, float, float], transform: Any
+    ) -> Tuple[float, float, float, float]:
+        _, q_tf = cls._tf_translation_and_quat(transform)
+        return quat_normalize(quat_multiply(q_tf, quat_xyzw))
+
+    def _wait_for_circle_arrival(
+        self,
+        arm_norm: str,
+        svc_label: str,
+        result: CircleExecutionResult,
+        *,
+        fallback_duration: float,
+        wait_timeout: Optional[float],
+        min_wait_ratio: float,
+        pose_threshold: Optional[float],
+        orient_threshold: Optional[float],
+        poll_period: float,
+        time_now_fn: Optional[Callable[[], float]],
+        sleep_fn: Optional[Callable[[float], None]],
+    ) -> CircleExecutionResult:
+        now_fn = time_now_fn or time.monotonic
+        wait_fn = sleep_fn or time.sleep
+        est_eff = result.estimated_duration if result.estimated_duration > 0.0 else float(fallback_duration)
+        ratio = max(0.0, min(1.0, float(min_wait_ratio)))
+        min_wait = max(0.0, est_eff * ratio)
+        total_timeout = (
+            float(wait_timeout)
+            if wait_timeout is not None
+            else max(min_wait + 0.5, est_eff + 3.0)
+        )
+        if not math.isfinite(total_timeout) or total_timeout < 0.0:
+            raise ValueError(f"wait_timeout must be finite and nonnegative, got {wait_timeout!r}")
+        step = max(0.01, float(poll_period))
+
+        start = float(now_fn())
+        capped_min_wait = min(min_wait, total_timeout)
+        while True:
+            elapsed = max(0.0, float(now_fn()) - start)
+            if elapsed >= capped_min_wait:
+                break
+            wait_fn(min(step, capped_min_wait - elapsed))
+
+        elapsed = max(0.0, float(now_fn()) - start)
+        remaining = max(0.0, total_timeout - elapsed)
+        arrival = self.wait_until_arrive(
+            part=f"{arm_norm}_arm",
+            timeout=remaining,
+            poll_period=step,
+            arm_pose_threshold=pose_threshold,
+            arm_orient_threshold=orient_threshold,
+            time_now_fn=now_fn,
+            sleep_fn=wait_fn,
+        )
+        if arrival.get("arrived"):
+            return result
+
+        elapsed_total = max(0.0, float(now_fn()) - start)
+        detail = arrival.get("result") if isinstance(arrival, dict) else None
+        extra = ""
+        if isinstance(detail, dict):
+            pos_d = detail.get("position_distance")
+            ori_d = detail.get("orientation_angle_deg")
+            if pos_d is not None and ori_d is not None:
+                extra = f", pos_err={pos_d:.4f}m, ori_err={ori_d:.2f}deg"
+        timeout_msg = (
+            f"{svc_label} timed out waiting for {arm_norm} arm arrival "
+            f"after {elapsed_total:.2f}s (est={est_eff:.2f}s{extra})"
+        )
+        logger.warning(timeout_msg)
+        return CircleExecutionResult(False, result.estimated_duration, timeout_msg)
+
+    def execute_circle(
+        self,
+        arm: str,
+        *,
+        center: Optional[Point | Tuple[float, float, float]] = None,
+        axis: Optional[Vector3 | Tuple[float, float, float]] = None,
+        rotate_angle: float = 0.0,
+        midpoint_pose: Optional[Pose | PoseStamped] = None,
+        endpoint_pose: Optional[Pose | PoseStamped] = None,
+        use_three_point: bool = False,
+        use_slerp_for_orientation: bool = False,
+        project_center_to_start_plane: bool = True,
+        duration: float = 3.0,
+        time_mode: bool = True,
+        frame_id: Optional[str] = None,
+        max_linear_velocity: Optional[float] = None,
+        max_linear_acceleration: Optional[float] = None,
+        max_linear_jerk: Optional[float] = None,
+        max_angular_velocity: Optional[float] = None,
+        max_angular_acceleration: Optional[float] = None,
+        max_angular_jerk: Optional[float] = None,
+        auto_switch_fsm: bool = True,
+        service_timeout: float = 5.0,
+        tf_timeout: float = 0.5,
+        wait: bool = False,
+        wait_timeout: Optional[float] = None,
+        min_wait_ratio: float = 0.8,
+        pose_threshold: Optional[float] = None,
+        orient_threshold: Optional[float] = None,
+        poll_period: float = 0.05,
+        time_now_fn: Optional[Callable[[], float]] = None,
+        sleep_fn: Optional[Callable[[float], None]] = None,
+    ) -> CircleExecutionResult:
+        """Execute a smooth OCS2/WBC circular-arc trajectory via ``execute_{left,right}_circle``.
+
+        Calls ``PoseBasedReferenceManager``'s ``ExecuteCircle`` service, which
+        plans a jerk-limited Double-S circular trajectory (``CircularCurver``)
+        and publishes a continuous ``TargetTrajectories`` to OCS2/WBC.
+
+        Client-side safeguards compensate for ``PoseBasedReferenceManager`` /
+        ``CircularCurver`` quirks without modifying C++:
+        - Resolves default ``frame_id`` from ``PoseStamped`` or the arm handler's
+          controller frame, and pre-transforms cross-frame inputs (including
+          ``endpoint_pose`` orientation) into the controller frame before calling.
+        - Accepts signed ``rotate_angle`` in parametric mode (negative angle flips
+          ``axis``) and optionally projects ``center`` onto the start-pose plane
+          orthogonal to ``axis`` so ``CircularCurver`` uses an orthonormal frame.
+        - Validates degenerate radii, tiny angles, collinear three-point inputs,
+          and speed-mode limits before dispatch.
+        - Returns :class:`CircleExecutionResult` (tuple-compatible
+          ``(success, estimated_duration, message)``); pass ``wait=True`` to block
+          until arrival.
+        """
+        if not self.is_connected:
+            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
+
+        arm_norm, client, handler, svc_label = self._resolve_circle_arm(arm)
+        if client is None:
+            raise ROS2NotConnectedError(f"{svc_label} client not initialized")
+
+        # Validate timing and motion limits before touching FSM or ROS state.
+        duration_f = float(duration)
+        if not math.isfinite(duration_f):
+            raise ValueError(f"duration must be finite, got {duration!r}")
+        if time_mode and duration_f <= _CIRCLE_MIN_DURATION_SEC:
+            raise ValueError(
+                f"time_mode=True requires duration > {_CIRCLE_MIN_DURATION_SEC}s, got {duration_f}"
+            )
+        if not time_mode and duration_f < 0.0:
+            raise ValueError(f"duration must be nonnegative, got {duration_f}")
+
+        limit_values: dict[str, Optional[float]] = {
+            "max_linear_velocity": max_linear_velocity,
+            "max_linear_acceleration": max_linear_acceleration,
+            "max_linear_jerk": max_linear_jerk,
+            "max_angular_velocity": max_angular_velocity,
+            "max_angular_acceleration": max_angular_acceleration,
+            "max_angular_jerk": max_angular_jerk,
+        }
+        provided_limits: list[str] = []
+        for field_name in _CIRCLE_LIMIT_FIELDS:
+            val = limit_values[field_name]
+            if val is not None:
+                val_f = float(val)
+                if not math.isfinite(val_f) or val_f <= 0.0:
+                    raise ValueError(f"{field_name} must be finite and > 0, got {val!r}")
+                limit_values[field_name] = val_f
+                provided_limits.append(field_name)
+
+        if not time_mode:
+            missing = [f for f in _CIRCLE_LIMIT_FIELDS if limit_values[f] is None]
+            if missing:
+                raise ValueError(
+                    "time_mode=False (speed mode) requires all six positive motion limits; "
+                    f"missing: {', '.join(missing)}"
+                )
+        elif 0 < len(provided_limits) < len(_CIRCLE_LIMIT_FIELDS):
+            logger.warning(
+                "%s: only %d/6 max_* limits provided in time_mode=True (%s); "
+                "PoseBasedReferenceManager applies limit overrides only when all 6 are positive",
+                svc_label,
+                len(provided_limits),
+                ", ".join(provided_limits),
+            )
+
+        service_timeout_f = float(service_timeout)
+        if not math.isfinite(service_timeout_f) or service_timeout_f <= 0.0:
+            raise ValueError(f"service_timeout must be finite and > 0, got {service_timeout!r}")
+
+        # Validate geometry inputs before FSM switch.
+        angle_f = float(rotate_angle)
+        if not math.isfinite(angle_f):
+            raise ValueError(f"rotate_angle must be finite, got {rotate_angle!r}")
+
+        stamped_frames: list[str] = []
+        for pose_arg in (midpoint_pose, endpoint_pose):
+            if isinstance(pose_arg, PoseStamped):
+                sf = self._normalize_frame_id(pose_arg.header.frame_id)
+                if sf is not None:
+                    stamped_frames.append(sf)
+
+        explicit_frame = self._normalize_frame_id(frame_id)
+        if explicit_frame is None and len(set(stamped_frames)) > 1:
+            raise ValueError(
+                f"Conflicting PoseStamped frame_ids ({sorted(set(stamped_frames))}); "
+                "pass explicit frame_id or use a consistent frame"
+            )
+
+        center_xyz: Optional[Tuple[float, float, float]] = None
+        axis_unit: Optional[Tuple[float, float, float]] = None
+        mid_pos: Optional[Tuple[float, float, float]] = None
+        mid_quat: Optional[Tuple[float, float, float, float]] = None
+        end_pos: Optional[Tuple[float, float, float]] = None
+        end_quat: Optional[Tuple[float, float, float, float]] = None
+
+        if use_three_point:
+            if midpoint_pose is None or endpoint_pose is None:
+                raise ValueError("use_three_point=True requires both midpoint_pose and endpoint_pose")
+            mid_pos, mid_quat = self._finite_pose_parts(midpoint_pose, "midpoint_pose")
+            end_pos, end_quat = self._finite_pose_parts(endpoint_pose, "endpoint_pose")
+            if angle_f < 0.0 or (0.0 < angle_f < _CIRCLE_MIN_ANGLE_RAD):
+                raise ValueError(
+                    "use_three_point=True requires rotate_angle == 0.0 (auto) or "
+                    f">= {_CIRCLE_MIN_ANGLE_RAD} rad, got {angle_f}"
+                )
+        else:
+            if center is None or axis is None:
+                raise ValueError("Parametric execute_circle requires both center and axis")
+            center_xyz = self._finite_vec3(center, "center")
+            ax_raw = self._finite_vec3(axis, "axis")
+            ax_norm = math.sqrt(ax_raw[0] ** 2 + ax_raw[1] ** 2 + ax_raw[2] ** 2)
+            if ax_norm < 1e-9:
+                raise ValueError("axis vector cannot be zero")
+            axis_unit = (ax_raw[0] / ax_norm, ax_raw[1] / ax_norm, ax_raw[2] / ax_norm)
+            if abs(angle_f) < _CIRCLE_MIN_ANGLE_RAD:
+                raise ValueError(
+                    f"Parametric execute_circle requires |rotate_angle| >= {_CIRCLE_MIN_ANGLE_RAD} rad, "
+                    f"got {angle_f}"
+                )
+            if angle_f < 0.0:
+                axis_unit = (-axis_unit[0], -axis_unit[1], -axis_unit[2])
+                angle_f = -angle_f
+            if endpoint_pose is not None:
+                end_pos, end_quat = self._finite_pose_parts(endpoint_pose, "endpoint_pose")
+            elif use_slerp_for_orientation:
+                raise ValueError(
+                    "use_slerp_for_orientation=True in parametric mode requires endpoint_pose"
+                )
+            else:
+                # CircularCurver normalizes endpoint.orientation even when use_slerp=False.
+                end_pos = (0.0, 0.0, 0.0)
+                end_quat = (0.0, 0.0, 0.0, 1.0)
+
+        wait_sec = max(0.1, min(service_timeout_f, 2.0))
+        if not client.service_is_ready() and not client.wait_for_service(timeout_sec=wait_sec):
+            raise ROS2NotConnectedError(f"{svc_label} service not available")
+
+        if auto_switch_fsm:
+            self.auto_switch_fsm_for_control("arm_pose")
+
+        controller_frame: Optional[str] = None
+        if handler is not None and callable(getattr(handler, "get_frame_id", None)):
+            controller_frame = self._normalize_frame_id(handler.get_frame_id())
+
+        input_frame = explicit_frame or (stamped_frames[0] if stamped_frames else controller_frame)
+        effective_frame = input_frame
+
+        # Pre-transform into the controller's base frame so C++ takes its identity
+        # fast-path (avoids C++ pre-transform validation, dropped endpoint.orientation
+        # transform in parametric+SLERP mode, and swallowed TF exceptions).
+        if input_frame and controller_frame and input_frame != controller_frame:
+            transform = self.lookup_transform(controller_frame, input_frame, timeout=tf_timeout)
+            if transform is None:
+                raise ValueError(
+                    f"{svc_label}: failed to lookup TF transform from '{input_frame}' "
+                    f"to controller frame '{controller_frame}'"
+                )
+            if use_three_point:
+                assert mid_pos is not None and mid_quat is not None
+                assert end_pos is not None and end_quat is not None
+                mid_pos = self._transform_point_with_tf(mid_pos, transform)
+                mid_quat = self._transform_quat_with_tf(mid_quat, transform)
+                end_pos = self._transform_point_with_tf(end_pos, transform)
+                end_quat = self._transform_quat_with_tf(end_quat, transform)
+            else:
+                assert center_xyz is not None and axis_unit is not None
+                center_xyz = self._transform_point_with_tf(center_xyz, transform)
+                axis_unit = self._transform_vector_with_tf(axis_unit, transform)
+                ax_n = math.sqrt(axis_unit[0] ** 2 + axis_unit[1] ** 2 + axis_unit[2] ** 2)
+                if ax_n > 1e-9:
+                    axis_unit = (axis_unit[0] / ax_n, axis_unit[1] / ax_n, axis_unit[2] / ax_n)
+                if endpoint_pose is not None and end_quat is not None:
+                    end_quat = self._transform_quat_with_tf(end_quat, transform)
+            effective_frame = controller_frame
+
+        # Start-pose geometry validation & optional center projection when in controller frame.
+        start_pose: Optional[Pose] = None
+        if handler is not None and (controller_frame is None or effective_frame == controller_frame):
+            get_tgt = getattr(handler, "get_target_pose", None)
+            if callable(get_tgt):
+                start_pose = get_tgt()
+            if start_pose is None and callable(getattr(handler, "get_pose", None)):
+                start_pose = handler.get_pose()
+
+        if start_pose is not None:
+            p0 = (
+                float(start_pose.position.x),
+                float(start_pose.position.y),
+                float(start_pose.position.z),
+            )
+            if use_three_point:
+                assert mid_pos is not None and end_pos is not None
+                v1 = (mid_pos[0] - p0[0], mid_pos[1] - p0[1], mid_pos[2] - p0[2])
+                v2 = (end_pos[0] - mid_pos[0], end_pos[1] - mid_pos[1], end_pos[2] - mid_pos[2])
+                v3 = (end_pos[0] - p0[0], end_pos[1] - p0[1], end_pos[2] - p0[2])
+                if (
+                    math.sqrt(v1[0] ** 2 + v1[1] ** 2 + v1[2] ** 2) < _CIRCLE_MIN_POINT_DIST_M
+                    or math.sqrt(v2[0] ** 2 + v2[1] ** 2 + v2[2] ** 2) < _CIRCLE_MIN_POINT_DIST_M
+                    or math.sqrt(v3[0] ** 2 + v3[1] ** 2 + v3[2] ** 2) < _CIRCLE_MIN_POINT_DIST_M
+                ):
+                    raise ValueError(
+                        "Three-point circle start, midpoint, and endpoint must be distinct"
+                    )
+                cross = (
+                    v1[1] * v2[2] - v1[2] * v2[1],
+                    v1[2] * v2[0] - v1[0] * v2[2],
+                    v1[0] * v2[1] - v1[1] * v2[0],
+                )
+                cross_norm = math.sqrt(cross[0] ** 2 + cross[1] ** 2 + cross[2] ** 2)
+                if cross_norm < _CIRCLE_MIN_CROSS_NORM:
+                    raise ValueError(
+                        "Three-point circle start, midpoint, and endpoint are collinear"
+                    )
+            else:
+                assert center_xyz is not None and axis_unit is not None
+                diff = (p0[0] - center_xyz[0], p0[1] - center_xyz[1], p0[2] - center_xyz[2])
+                axial = diff[0] * axis_unit[0] + diff[1] * axis_unit[1] + diff[2] * axis_unit[2]
+                if project_center_to_start_plane:
+                    center_xyz = (
+                        center_xyz[0] + axial * axis_unit[0],
+                        center_xyz[1] + axial * axis_unit[1],
+                        center_xyz[2] + axial * axis_unit[2],
+                    )
+                    r_perp = (p0[0] - center_xyz[0], p0[1] - center_xyz[1], p0[2] - center_xyz[2])
+                else:
+                    r_perp = (
+                        diff[0] - axial * axis_unit[0],
+                        diff[1] - axial * axis_unit[1],
+                        diff[2] - axial * axis_unit[2],
+                    )
+                    if abs(axial) > 1e-3:
+                        logger.warning(
+                            "%s: center is %.4fm off the start plane orthogonal to axis; "
+                            "set project_center_to_start_plane=True for a planar arc",
+                            svc_label,
+                            abs(axial),
+                        )
+                radius = math.sqrt(r_perp[0] ** 2 + r_perp[1] ** 2 + r_perp[2] ** 2)
+                if radius < _CIRCLE_MIN_RADIUS_M:
+                    raise ValueError(
+                        f"Start pose {p0} lies on the rotation axis through center {center_xyz} "
+                        f"(radius={radius:.6f}m < {_CIRCLE_MIN_RADIUS_M}m)"
+                    )
+
+        circle = CircleMessage()
+        circle.arm_name = arm_norm
+        circle.duration = duration_f
+        circle.time_mode = bool(time_mode)
+        self._set_optional_string_field(circle, "frame_id", effective_frame)
+        circle.use_three_point_method = bool(use_three_point)
+        circle.use_slerp_for_orientation = bool(use_slerp_for_orientation)
+        for field_name in _CIRCLE_LIMIT_FIELDS:
+            self._set_optional_float_field(circle, field_name, limit_values[field_name])
+
+        if use_three_point:
+            assert mid_pos is not None and mid_quat is not None
+            assert end_pos is not None and end_quat is not None
+            circle.midpoint.position = Point(x=mid_pos[0], y=mid_pos[1], z=mid_pos[2])
+            circle.midpoint.orientation = Quaternion(
+                x=mid_quat[0], y=mid_quat[1], z=mid_quat[2], w=mid_quat[3]
+            )
+            circle.endpoint.position = Point(x=end_pos[0], y=end_pos[1], z=end_pos[2])
+            circle.endpoint.orientation = Quaternion(
+                x=end_quat[0], y=end_quat[1], z=end_quat[2], w=end_quat[3]
+            )
+            circle.rotate_angle = angle_f
+        else:
+            assert center_xyz is not None and axis_unit is not None and end_quat is not None
+            circle.center = Point(x=center_xyz[0], y=center_xyz[1], z=center_xyz[2])
+            circle.axis = Vector3(x=axis_unit[0], y=axis_unit[1], z=axis_unit[2])
+            circle.rotate_angle = angle_f
+            circle.endpoint.position = Point(x=0.0, y=0.0, z=0.0)
+            circle.endpoint.orientation = Quaternion(
+                x=end_quat[0], y=end_quat[1], z=end_quat[2], w=end_quat[3]
+            )
+
+        prev_target_pose = handler.latest_target_pose if handler is not None else None
+        if handler is not None:
+            handler.latest_target_pose = None
+
+        request = ExecuteCircle.Request()
+        request.circle_params = circle
+
+        future = client.call_async(request)
+        if not self._wait_for_future_done(future, service_timeout_f):
+            if handler is not None and handler.latest_target_pose is None:
+                handler.latest_target_pose = prev_target_pose
+            raise ROS2NotConnectedError(f"{svc_label} service call timed out")
+
+        response = future.result()
+        if response is None:
+            if handler is not None and handler.latest_target_pose is None:
+                handler.latest_target_pose = prev_target_pose
+            raise ROS2NotConnectedError(f"{svc_label} service call failed")
+
+        result = CircleExecutionResult(
+            bool(response.success),
+            float(response.estimated_duration),
+            str(response.message),
+        )
+        if not result.success and handler is not None and handler.latest_target_pose is None:
+            handler.latest_target_pose = prev_target_pose
+
+        logger.info(
+            "%s: success=%s, duration=%.2fs, msg=%s",
+            svc_label,
+            result.success,
+            result.estimated_duration,
+            result.message,
+        )
+        if not result.success or not wait:
+            return result
+
+        return self._wait_for_circle_arrival(
+            arm_norm,
+            svc_label,
+            result,
+            fallback_duration=duration_f,
+            wait_timeout=wait_timeout,
+            min_wait_ratio=min_wait_ratio,
+            pose_threshold=pose_threshold,
+            orient_threshold=orient_threshold,
+            poll_period=poll_period,
+            time_now_fn=time_now_fn,
+            sleep_fn=sleep_fn,
+        )
+
+    def execute_circle_parametric(
+        self,
+        arm: str,
+        center: Point | Tuple[float, float, float],
+        axis: Vector3 | Tuple[float, float, float],
+        rotate_angle: float,
+        *,
+        endpoint_pose: Optional[Pose | PoseStamped] = None,
+        use_slerp_for_orientation: bool = False,
+        project_center_to_start_plane: bool = True,
+        duration: float = 3.0,
+        time_mode: bool = True,
+        frame_id: Optional[str] = None,
+        max_linear_velocity: Optional[float] = None,
+        max_linear_acceleration: Optional[float] = None,
+        max_linear_jerk: Optional[float] = None,
+        max_angular_velocity: Optional[float] = None,
+        max_angular_acceleration: Optional[float] = None,
+        max_angular_jerk: Optional[float] = None,
+        auto_switch_fsm: bool = True,
+        service_timeout: float = 5.0,
+        tf_timeout: float = 0.5,
+        wait: bool = False,
+        wait_timeout: Optional[float] = None,
+        min_wait_ratio: float = 0.8,
+        pose_threshold: Optional[float] = None,
+        orient_threshold: Optional[float] = None,
+        poll_period: float = 0.05,
+        time_now_fn: Optional[Callable[[], float]] = None,
+        sleep_fn: Optional[Callable[[float], None]] = None,
+    ) -> CircleExecutionResult:
+        """Execute a parametric (center / axis / angle) OCS2/WBC circular arc."""
+        return self.execute_circle(
+            arm,
+            center=center,
+            axis=axis,
+            rotate_angle=rotate_angle,
+            endpoint_pose=endpoint_pose,
+            use_three_point=False,
+            use_slerp_for_orientation=use_slerp_for_orientation,
+            project_center_to_start_plane=project_center_to_start_plane,
+            duration=duration,
+            time_mode=time_mode,
+            frame_id=frame_id,
+            max_linear_velocity=max_linear_velocity,
+            max_linear_acceleration=max_linear_acceleration,
+            max_linear_jerk=max_linear_jerk,
+            max_angular_velocity=max_angular_velocity,
+            max_angular_acceleration=max_angular_acceleration,
+            max_angular_jerk=max_angular_jerk,
+            auto_switch_fsm=auto_switch_fsm,
+            service_timeout=service_timeout,
+            tf_timeout=tf_timeout,
+            wait=wait,
+            wait_timeout=wait_timeout,
+            min_wait_ratio=min_wait_ratio,
+            pose_threshold=pose_threshold,
+            orient_threshold=orient_threshold,
+            poll_period=poll_period,
+            time_now_fn=time_now_fn,
+            sleep_fn=sleep_fn,
+        )
+
+    def execute_circle_three_point(
+        self,
+        arm: str,
+        midpoint_pose: Pose | PoseStamped,
+        endpoint_pose: Pose | PoseStamped,
+        rotate_angle: float = 0.0,
+        *,
+        use_slerp_for_orientation: bool = False,
+        duration: float = 3.0,
+        time_mode: bool = True,
+        frame_id: Optional[str] = None,
+        max_linear_velocity: Optional[float] = None,
+        max_linear_acceleration: Optional[float] = None,
+        max_linear_jerk: Optional[float] = None,
+        max_angular_velocity: Optional[float] = None,
+        max_angular_acceleration: Optional[float] = None,
+        max_angular_jerk: Optional[float] = None,
+        auto_switch_fsm: bool = True,
+        service_timeout: float = 5.0,
+        tf_timeout: float = 0.5,
+        wait: bool = False,
+        wait_timeout: Optional[float] = None,
+        min_wait_ratio: float = 0.8,
+        pose_threshold: Optional[float] = None,
+        orient_threshold: Optional[float] = None,
+        poll_period: float = 0.05,
+        time_now_fn: Optional[Callable[[], float]] = None,
+        sleep_fn: Optional[Callable[[float], None]] = None,
+    ) -> CircleExecutionResult:
+        """Execute a three-point (start / midpoint / endpoint) OCS2/WBC circular arc."""
+        return self.execute_circle(
+            arm,
+            midpoint_pose=midpoint_pose,
+            endpoint_pose=endpoint_pose,
+            rotate_angle=rotate_angle,
+            use_three_point=True,
+            use_slerp_for_orientation=use_slerp_for_orientation,
+            duration=duration,
+            time_mode=time_mode,
+            frame_id=frame_id,
+            max_linear_velocity=max_linear_velocity,
+            max_linear_acceleration=max_linear_acceleration,
+            max_linear_jerk=max_linear_jerk,
+            max_angular_velocity=max_angular_velocity,
+            max_angular_acceleration=max_angular_acceleration,
+            max_angular_jerk=max_angular_jerk,
+            auto_switch_fsm=auto_switch_fsm,
+            service_timeout=service_timeout,
+            tf_timeout=tf_timeout,
+            wait=wait,
+            wait_timeout=wait_timeout,
+            min_wait_ratio=min_wait_ratio,
+            pose_threshold=pose_threshold,
+            orient_threshold=orient_threshold,
+            poll_period=poll_period,
+            time_now_fn=time_now_fn,
+            sleep_fn=sleep_fn,
+        )
+
+    def execute_left_circle(self, **kwargs: Any) -> CircleExecutionResult:
+        """Execute a left-arm OCS2/WBC circular-arc trajectory via ``execute_left_circle``."""
+        return self.execute_circle("left", **kwargs)
+
+    def execute_right_circle(self, **kwargs: Any) -> CircleExecutionResult:
+        """Execute a right-arm OCS2/WBC circular-arc trajectory via ``execute_right_circle``."""
+        return self.execute_circle("right", **kwargs)
 
     def send_dual_arm_target_stamped(
         self,
