@@ -353,10 +353,7 @@ def main():
         print("[8.1] 第一阶段：移动到倒酒位置")
         print("-" * 70)
         print("  → 发送第一段轨迹...")
-        interface.send_target_path(left_forward_poses, right_forward_poses, frame_id="arm_base")
-        print("  ✓ 第一段轨迹已发送")
-        print(f"  → 等待到达倒酒位置（约{TRAJECTORY_EXECUTION_WAIT_TIME}秒）...")
-        time.sleep(TRAJECTORY_EXECUTION_WAIT_TIME)
+        interface.execute_path(left_forward_poses, right_forward_poses, frame_id="arm_base", wait_for_result=True)
         print("  ✓ 已到达倒酒位置")
 
         # 确认到达倒酒位置并保持5秒
@@ -374,10 +371,7 @@ def main():
         print("[8.3] 第二阶段：返回起始位置")
         print("-" * 70)
         print("  → 发送第二段轨迹...")
-        interface.send_target_path(left_return_poses, right_return_poses, frame_id="arm_base")
-        print("  ✓ 第二段轨迹已发送")
-        print(f"  → 等待返回起始位置（约{TRAJECTORY_EXECUTION_WAIT_TIME}秒）...")
-        time.sleep(TRAJECTORY_EXECUTION_WAIT_TIME)
+        interface.execute_path(left_return_poses, right_return_poses, frame_id="arm_base", wait_for_result=True)
         print("  ✓ 已返回起始位置")
 
         print("=" * 70)

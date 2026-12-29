@@ -223,8 +223,8 @@ def main():
                 left_poses = a_left_wave_poses
                 print(f"  → 发送左臂挥手轨迹（{len(left_poses)}个点），右臂使用初始位置")
             
-            # 发送轨迹路径
-            interface.send_target_path(left_poses, right_poses, frame_id="arm_base")
+            # 发送轨迹路径（异步启动以便同步发送腰部指令）
+            interface.execute_path(left_poses, right_poses, frame_id="arm_base", wait_for_result=False)
             print("  ✓ 轨迹路径已发送")
             
             # 同时发送腰部关节指令：前三个关节保持固定值，第四个关节根据执行次数设置

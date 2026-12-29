@@ -266,7 +266,7 @@ def run_task(interface: ROS2RobotInterface) -> None:
             frame_id=FRAME_ID,
         )
         if not path_accepted:
-            raise RuntimeError("[7/7] ExecutePath service returned success=False")
+            raise RuntimeError("[7/7] CartesianTrajectory action returned success=False")
         time.sleep(POUR_TRAJECTORY_DURATION)
         require_arrival(
             interface.wait_until_arrive(part="left_arm", timeout=ARRIVAL_TIMEOUT),
