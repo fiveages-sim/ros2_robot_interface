@@ -2690,49 +2690,34 @@ else:
 
 ---
 
-### 双臂路径与轨迹执行
+### 多路点笛卡尔平滑轨迹与路径执行
 
-#### `send_target_path(left_poses, right_poses, frame_id: Optional[str] = None) -> None`
+#### `wait_for_cartesian_trajectory_action_server(timeout: float = 5.0) -> bool`
 
-**功能：** 通过 topic 发送双臂路径。**已弃用**，新代码请用 `execute_path` / `execute_left_path` / `execute_right_path`。
+**功能：** 等待多路点笛卡尔轨迹 Action Server（`/{controller}/cartesian_trajectory`）就绪。
 
-**原理：**
-- 类型：Topic 发布
-- 名称：`/target_path`
-- 消息：`nav_msgs/msg/Path`
-- 隐式 FSM：切到 OCS2
-- 执行参数：`arm_controller` 上的 `movel_trajectory_duration`，作为整条已弃用 Topic 路径的规划时长
+#### `execute_cartesian_trajectory_action(left_poses, right_poses, *, frame_id: Optional[str] = "arm_base", time_mode: bool = True, trajectory_duration: Optional[float] = None, blend_ratio_percent = None, left_time_from_start = None, right_time_from_start = None, max_linear_velocity = None, max_linear_acceleration = None, max_linear_jerk = None, max_angular_velocity = None, max_angular_acceleration = None, max_angular_jerk = None, use_ik: bool = False, ik_type = None, auto_switch_fsm: bool = True, feedback_callback = None, timeout: float = 60.0, wait_for_server_timeout: float = 5.0)`
 
-**说明：**
-- 要求双臂模式
-- 左右轨迹点数量需要一致（按阶段一一对应）
-- 可传入 `Pose` 或 `PoseStamped`
-- `frame_id` 未提供时，取第一个 `PoseStamped` 的 `header.frame_id`，否则用 `base_link`
-- 会清空旧 target 缓存，避免到达判断误判
-
-#### `execute_path(left_poses, right_poses, trajectory_duration: float = 0.0, frame_id: Optional[str] = "arm_base") -> bool`
-
-**功能：** 通过 ExecutePath service 执行双臂路径并等待服务响应。
+**功能：** 对等 `execute_joint_trajectory_action`，通过 `CartesianTrajectory` Action 执行单/双臂多路点自动平滑笛卡尔轨迹，并返回 Action Result。
 
 **原理：**
-- 类型：Service
-- 名称：`execute_path`
-- 类型：`arms_ros2_control_msgs/srv/ExecutePath`
+- 类型：Action
+- 名称：自动检测 `/{ocs2_wbc_controller|ocs2_arm_controller}/cartesian_trajectory`（也可通过 `config.cartesian_trajectory_action_name` 显式配置）
+- 类型：`arms_ros2_control_msgs/action/CartesianTrajectory`
+- 空列表表示该臂保持原参考轨迹不动
+- 隐式 FSM：`auto_switch_fsm=True` 时，`use_ik=False` 切 OCS2，`use_ik=True` 切 MOVEJ（分体 `ocs2_arm_controller` 的 MOVEJ+IK 多点平滑）
+- 执行参数：`blend_ratio_percent=None` 时读取控制器 `movel_trajectory_blend_ratio`（默认 `0.1`）；`trajectory_duration=None` 或 `0` 且未提供 `*_time_from_start` 时，定时模式回退 `movel_trajectory_duration`
+
+#### `execute_path(left_poses, right_poses, trajectory_duration: float = 0.0, frame_id: Optional[str] = "arm_base", *, blend_ratio_percent = None, time_mode: bool = True, use_ik: bool = False, ik_type = None, auto_switch_fsm: bool = True, wait_for_result: bool = True, feedback_callback = None, timeout: float = 60.0, wait_for_server_timeout: float = 5.0) -> bool`
+
+**功能：** 便捷包装 `CartesianTrajectory` Action，返回执行是否成功（`wait_for_result=False` 时仅等待目标受理后立即返回）。
+
+**原理：**
+- 类型：Action（`arms_ros2_control_msgs/action/CartesianTrajectory`）
+- 名称：同 `config.cartesian_trajectory_action_name`（默认自动检测）
 - 空列表表示该臂不更新（控制器保持原参考轨迹）
-- 隐式 FSM：切到 OCS2
-- 执行参数：`trajectory_duration=0` 时用 `arm_controller` 节点参数 `movel_trajectory_duration`（臂控 YAML 默认 6 s）
-
-**参数：**
-- `left_poses` / `right_poses` (`List[Pose | PoseStamped]`): 左右臂路径点，接受 `Pose` 或 `PoseStamped` 序列；Service 支持左右不等长，空列表表示该臂保持当前参考轨迹
-- `trajectory_duration` (`float`): 整条路径总时长，单位秒；`0` 时回退 `arm_controller` 节点参数 `movel_trajectory_duration`（臂控 YAML 默认 6 s）
-- `frame_id` (`str | None`): 未携带 frame 的 `Pose` 的默认坐标系，默认 `arm_base`
-
-**说明：**
-- 不要求左右轨迹点数量一致（支持不等长路径）
-- 仅双臂模式可用（需要右臂 target topic 与 client）
-
-**返回值：**
-- `bool`: 服务返回的执行成功标志
+- 隐式 FSM：默认切到 OCS2（`use_ik=True` 切到 MOVEJ）
+- 执行参数：`trajectory_duration=0` 时用 `arm_controller` 节点参数 `movel_trajectory_duration`；默认平滑系数读 `movel_trajectory_blend_ratio`（默认 `0.1`）
 
 **示例：**
 ```python
@@ -2766,17 +2751,17 @@ ok = interface.execute_path(
 print(f"execute_path success: {ok}")
 ```
 
-#### `execute_left_path(left_poses, trajectory_duration: float = 0.0, frame_id: Optional[str] = "arm_base") -> bool`
+#### `execute_left_path(left_poses, trajectory_duration: float = 0.0, frame_id: Optional[str] = "arm_base", *, blend_ratio_percent = None, time_mode: bool = True, use_ik: bool = False, ik_type = None, auto_switch_fsm: bool = True, wait_for_result: bool = True, feedback_callback = None, timeout: float = 60.0, wait_for_server_timeout: float = 5.0) -> bool`
 
 **功能：** 只更新左臂笛卡尔路径，右臂保持当前参考。
 
-**原理：** 包装 `execute_path(..., right_poses=[])`，同一 Service `execute_path`。
+**原理：** 包装 `execute_path(..., right_poses=[])`，同一 Action `cartesian_trajectory`。
 
-#### `execute_right_path(right_poses, trajectory_duration: float = 0.0, frame_id: Optional[str] = "arm_base") -> bool`
+#### `execute_right_path(right_poses, trajectory_duration: float = 0.0, frame_id: Optional[str] = "arm_base", *, blend_ratio_percent = None, time_mode: bool = True, use_ik: bool = False, ik_type = None, auto_switch_fsm: bool = True, wait_for_result: bool = True, feedback_callback = None, timeout: float = 60.0, wait_for_server_timeout: float = 5.0) -> bool`
 
 **功能：** 只更新右臂笛卡尔路径，左臂保持当前参考。
 
-**原理：** 包装 `execute_path(..., left_poses=[])`，同一 Service `config.execute_path_service_name`（默认 `execute_path`）。
+**原理：** 包装 `execute_path(..., left_poses=[])`，同一 Action `cartesian_trajectory`。
 
 #### `wait_for_circle_service(arm: str = "left", timeout: float = 5.0) -> bool`
 
@@ -3232,8 +3217,7 @@ interface.set_node_parameters(interface.body_controller, {"waist_lifting_duratio
 | `send_fsm_command(1)` HOME | 对应控制器 | `home_duration`、`home_interpolation_type`、`home_tanh_scale`（tanh 插值曲线缩放，须为有限正数）、`home_1`…`home_N` |
 | `send_target` / `send_body_target` | 对应控制器 | 无 MoveL 插值参数；控制器立即采用 base frame 下的绝对 `Pose` |
 | `send_target_stamped` / `send_relative` / `send_dual_arm_target_stamped` / `send_body_target_stamped` / `send_body_relative` | `arm_controller` | `movel_duration`、`movel_max_linear_*` / `movel_max_angular_*`、`movel_auto_extend_duration`、`movel_sample_interval`；方法显式提供时长时先写入节点参数 |
-| `send_target_path`（已弃用） | `arm_controller` | `movel_trajectory_duration` |
-| `execute_path` / `execute_left_path` / `execute_right_path` | `arm_controller` | Service 字段 `trajectory_duration`；值为 `0` 时回退 `movel_trajectory_duration` |
+| `execute_cartesian_trajectory_action` / `execute_path` / `execute_left_path` / `execute_right_path` | `arm_controller` | Goal 字段 `trajectory_duration` / `blend_ratio_percent`；缺省时回退 `movel_trajectory_duration`、`movel_trajectory_blend_ratio`（默认 `0.1`）、`movel_max_*` |
 | `execute_circle` / `execute_circle_parametric` / `execute_circle_three_point` / `execute_left_circle` / `execute_right_circle` | `arm_controller` | Service 字段 `duration` / `time_mode` / 六项 `max_*`（`time_mode=True` 时需六项全正才覆盖默认限值；`time_mode=False` 须全正） |
 | `send_joint_positions`、`send_head_joint_positions`、`send_body_joint_positions`、`send_*_hand_joint_positions`、`send_dual_arm_joint_positions`、`send_coordinated_joint_positions` | 各控制器 | `movej_duration`、`movej_interpolation_type`（`linear` / `tanh` / `doubles`）、`movej_tanh_scale` |
 | `send_joint_trajectory` | `arm_controller` | `movej_trajectory_duration`（方法参数会先写入）、`movej_trajectory_blend_ratio` |

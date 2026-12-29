@@ -118,6 +118,7 @@ class ROS2RobotInterfaceConfig:
     # ============================================================================
     joint_trajectory_action_name: str | None = None  # 【可自动检测】WBC/split MoveJ action，显式地址优先
     body_joint_trajectory_action_name: str | None = None  # 【可自动检测】分体腰部 JointTrajectory Action，WBC 使用统一接口
+    cartesian_trajectory_action_name: str | None = None  # 【可自动检测】WBC/split 多路点笛卡尔平滑轨迹 Action，显式地址优先
     movel_action_name: str | None = "/ocs2_arm_controller/execute_linear"  # 带参数/反馈的 MOVEL action
     movec_action_name: str | None = "/ocs2_arm_controller/execute_circle_use_ik"  # 带参数/反馈的 MOVEC action
     waist_lifting_pose_action_name: str | None = None  # 【可自动检测】腰部位姿 action，例如 "/ocs2_wbc_controller/waist_lifting_pose" 或 "/body_joint_controller/waist_lifting_pose"
@@ -125,7 +126,6 @@ class ROS2RobotInterfaceConfig:
     # ============================================================================
     # OCS2/WBC 笛卡尔轨迹 Service（可选，可配置覆盖或设为 None 禁用）
     # ============================================================================
-    execute_path_service_name: str | None = "execute_path"  # 双臂/单臂连续路点 ExecutePath service
     left_circle_service_name: str | None = "execute_left_circle"  # 左臂 OCS2/WBC 圆弧 ExecuteCircle service
     right_circle_service_name: str | None = "execute_right_circle"  # 右臂 OCS2/WBC 圆弧 ExecuteCircle service
     

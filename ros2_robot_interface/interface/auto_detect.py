@@ -221,6 +221,15 @@ def detect_configuration(
         else:
             logger.warning(f"Joint trajectory action unavailable: {candidate}")
 
+    if config.cartesian_trajectory_action_name is None:
+        controller = "ocs2_wbc_controller" if is_wbc else "ocs2_arm_controller"
+        candidate = f"/{controller}/cartesian_trajectory"
+        if candidate in action_name_list:
+            config.cartesian_trajectory_action_name = candidate
+            logger.info(f"Detected cartesian trajectory action: {candidate}")
+        else:
+            logger.debug(f"Cartesian trajectory action unavailable: {candidate}")
+
     if config.body_joint_trajectory_action_name is None and not is_wbc:
         candidate = "/body_joint_controller/joint_trajectory_with_para"
         if candidate in action_name_list:

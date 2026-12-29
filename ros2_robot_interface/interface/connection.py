@@ -16,9 +16,15 @@ from std_msgs.msg import Float64, Float64MultiArray, Int32, String
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectory
 import tf2_ros
-from arms_ros2_control_msgs.action import ExecuteLinear, JointTrajectory as JointTrajectoryAction, MovecUseIK, WaistLiftingPose
+from arms_ros2_control_msgs.action import (
+    CartesianTrajectory as CartesianTrajectoryAction,
+    ExecuteLinear,
+    JointTrajectory as JointTrajectoryAction,
+    MovecUseIK,
+    WaistLiftingPose,
+)
 from arms_ros2_control_msgs.msg import WbcCapability, WbcCurrentState
-from arms_ros2_control_msgs.srv import ExecuteCircle, ExecutePath
+from arms_ros2_control_msgs.srv import ExecuteCircle
 from ..utils.exceptions import ROS2AlreadyConnectedError, ROS2NotConnectedError
 from ..handler import ArmHandler, ArmType, GripperHandler, GripperType, HandTactileHandler, HandType
 from ..utils.discovery import (
@@ -180,6 +186,9 @@ class ConnectionMixin:
         previous_auto = getattr(self, "_auto_joint_trajectory_action_name", None)
         if previous_auto is not None and self.config.joint_trajectory_action_name == previous_auto:
             self.config.joint_trajectory_action_name = None
+        previous_cartesian_auto = getattr(self, "_auto_cartesian_trajectory_action_name", None)
+        if previous_cartesian_auto is not None and self.config.cartesian_trajectory_action_name == previous_cartesian_auto:
+            self.config.cartesian_trajectory_action_name = None
         previous_body_auto = getattr(self, "_auto_body_joint_trajectory_action_name", None)
         if previous_body_auto is not None and self.config.body_joint_trajectory_action_name == previous_body_auto:
             self.config.body_joint_trajectory_action_name = None
@@ -188,6 +197,9 @@ class ConnectionMixin:
         explicit_joint_action = self.config.joint_trajectory_action_name
         auto_joint_action = explicit_joint_action is None
         self._auto_joint_trajectory_action_name = None
+        explicit_cartesian_action = self.config.cartesian_trajectory_action_name
+        auto_cartesian_action = explicit_cartesian_action is None
+        self._auto_cartesian_trajectory_action_name = None
         is_dual_arm_detected = False
         topic_prefix = self.config.topic_prefix or ""
         topic_names_full: list[str] = []
@@ -239,6 +251,10 @@ class ConnectionMixin:
                 self._auto_joint_trajectory_action_name = self.config.joint_trajectory_action_name
             else:
                 self.config.joint_trajectory_action_name = explicit_joint_action
+            if auto_cartesian_action:
+                self._auto_cartesian_trajectory_action_name = self.config.cartesian_trajectory_action_name
+            else:
+                self.config.cartesian_trajectory_action_name = explicit_cartesian_action
         except Exception as e:
             logger.warning(f"Failed to auto-detect configuration: {e}")
             is_dual_arm_detected = False
@@ -628,6 +644,16 @@ class ConnectionMixin:
                 f"Created MoveJ action client: {self.config.joint_trajectory_action_name}"
             )
 
+        if self.config.cartesian_trajectory_action_name:
+            self.cartesian_trajectory_action_client = ActionClient(
+                self.robot_node,
+                CartesianTrajectoryAction,
+                self.config.cartesian_trajectory_action_name,
+            )
+            logger.info(
+                f"Created CartesianTrajectory action client: {self.config.cartesian_trajectory_action_name}"
+            )
+
         if self.config.movel_action_name:
             self.movel_action_client = ActionClient(
                 self.robot_node,
@@ -812,29 +838,12 @@ class ConnectionMixin:
                 self.get_fsm_state,
             )
             self.right_arm_handler.initialize()
-            target_path_topic = resolve_scoped_or_global(
-                "/target_path",
-                topic_prefix,
-                topic_names_full,
-                allow_global_fallback=False,
-            )
             dual_target_stamped_topic = resolve_scoped_or_global(
                 "/dual_target/stamped",
                 topic_prefix,
                 topic_names_full,
                 allow_global_fallback=False,
             )
-            self.target_path_pub = self.robot_node.create_publisher(Path, target_path_topic, 10)
-            if self.config.execute_path_service_name:
-                execute_path_service = resolve_service_name(
-                    self.config.execute_path_service_name,
-                    namespace=core.node_namespace,
-                    topic_prefix=topic_prefix,
-                )
-                self.execute_path_client = self.robot_node.create_client(
-                    ExecutePath, execute_path_service
-                )
-                logger.debug(f"Created execute_path service client: {execute_path_service}")
             if self.config.right_circle_service_name:
                 right_circle_service = resolve_service_name(
                     self.config.right_circle_service_name,
@@ -1133,12 +1142,11 @@ class ConnectionMixin:
         self._destroy_named("compliance_zero_wrench_client")
         self._cleanup_named("left_arm_handler", "right_arm_handler")
         self._destroy_named(
-            "target_path_pub",
-            "execute_path_client",
             "left_circle_client",
             "right_circle_client",
             "body_joint_trajectory_action_client",
             "joint_trajectory_action_client",
+            "cartesian_trajectory_action_client",
             "movel_action_client",
             "movec_action_client",
             "waist_lifting_pose_action_client",

@@ -2,18 +2,18 @@
 验证 ROS2RobotInterface.execute_right_path()：直接下发 C16_REEV 右臂配方路径。
 
 execute_right_path() 行为:
-    - 调用 Service execute_path（arms_ros2_control_msgs/srv/ExecutePath），
-      left_arm_path 留空，只更新右臂路径，左臂保持原参考轨迹不动。
+    - 调用 Action cartesian_trajectory（arms_ros2_control_msgs/action/CartesianTrajectory），
+      left_waypoints 留空，只更新右臂路径，左臂保持原参考轨迹不动。
     - 每个 Pose 由接口包成 PoseStamped，header.frame_id 用传入的 frame_id。
     - trajectory_duration 是整条路径的总时长；<=0 时控制器回退节点参数
       movel_trajectory_duration（臂控 YAML 默认 6s）。
-    - 控制器按段做 S 曲线时间参数化；若请求时长小于各段最小耗时之和且
-      movel_auto_extend_duration=true（默认），实际时长会被延长，接口日志
-      "ExecutePath: success=..., duration=..." 打印的是实际值。
-    - 服务只返回 success，是否到位需自己轮询 check_arrive()/wait_until_arrive()。
+    - 启用 lina_planning 时控制器做 SE(3) 多点自动平滑（默认 movel_trajectory_blend_ratio=0.1），
+      途经点不停车；若请求时长小于运动学最小耗时且 movel_auto_extend_duration=true（默认），
+      实际时长会被延长。
+    - Action 执行完成后返回 success，本脚本再核对末端最终位姿误差。
 
 本脚本流程:
-    1. connect()，检查双臂配置、right_arm_handler 与 execute_path 服务。
+    1. connect()，检查双臂配置、right_arm_handler 与 cartesian_trajectory Action。
     2. 切 HOLD → OCS2。
     3. 按 FIELD_PATH_GROUPS 逐组执行，组间延时 DELAY_BETWEEN_GROUPS_SEC：
        a. mm/度点位 → Pose（frame=arm_base）。
@@ -29,7 +29,7 @@ execute_right_path() 行为:
     - 非双臂模式 / 未检测到右臂 target topic / 服务不可用时打印 skip 并正常退出。
 
 前置条件:
-    ROS 2 已 source；机器人或仿真在运行；运控提供 ExecutePath 服务；
+    ROS 2 已 source；机器人或仿真在运行；运控提供 cartesian_trajectory Action；
     双臂模式（connect() 后 right_end_effector_target_topic 非空）。
 
 运行:
@@ -71,8 +71,8 @@ DURATION_OVERRIDES_SEC: dict[int, float | None] = {
     5: 5.5,
 }
 
-# 插值参数，与 test_c16_reev_duration.py 的 INTERPOLATION 一致
-INTERPOLATION_ENABLE = True
+# 服务端已具备多点自动平滑，默认直接发送原始示教点（无需客户端加密）
+INTERPOLATION_ENABLE = False
 MAX_STEP_M = 0.025
 MAX_ANGLE_DEG = 4.0
 MAX_POINTS_PER_SEGMENT = 200
@@ -333,7 +333,7 @@ def run_group(interface: ROS2RobotInterface, group: dict) -> dict:
         f"{result.get('orientation_angle_deg', float('inf')):.2f}deg"
     )
     if not arrived:
-        print("  提示: 若接口日志里 ExecutePath 的 duration 明显大于请求值，是控制器按")
+        print("  提示: 若 CartesianTrajectory 的 planned_duration 明显大于请求值，是控制器按")
         print("  movel_auto_extend_duration 延长了总时长，不是请求值本身的问题。")
     return {
         "path_index": path_index,
@@ -375,12 +375,12 @@ def main() -> int:
         if interface.right_arm_handler is None:
             print("skip: right_arm_handler not initialized")
             return 0
-        client = interface.execute_path_client
+        client = interface.cartesian_trajectory_action_client
         if client is None:
-            print("skip: ExecutePath client not initialized")
+            print("skip: CartesianTrajectory action client not initialized")
             return 0
-        if not client.service_is_ready():
-            print("skip: ExecutePath service 不可用（运控未启动？）")
+        if not interface.wait_for_cartesian_trajectory_action_server(timeout=2.0):
+            print("skip: CartesianTrajectory action 不可用（运控未启动？）")
             return 0
 
         print("-" * 70)

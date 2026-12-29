@@ -206,7 +206,7 @@ def execute_dual_path(
     left_path: Sequence[Sequence[float]],
     right_path: Sequence[Sequence[float]],
 ) -> None:
-    """通过 ExecutePath Service 执行双臂路径并检查最终到位。"""
+    """通过 CartesianTrajectory Action 执行双臂路径并检查最终到位。"""
     print(f"\n{step_name}")
     accepted = interface.execute_path(
         left_poses=[vector_to_pose(vector) for vector in left_path],
@@ -215,7 +215,7 @@ def execute_dual_path(
         frame_id=FRAME_ID,
     )
     if not accepted:
-        raise RuntimeError(f"{step_name}: ExecutePath service returned success=False")
+        raise RuntimeError(f"{step_name}: CartesianTrajectory action returned success=False")
 
     time.sleep(APPROACH_TRAJECTORY_DURATION)
     require_arrival(

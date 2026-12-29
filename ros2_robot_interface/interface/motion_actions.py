@@ -12,9 +12,14 @@ from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion, Vector3
 from nav_msgs.msg import Path
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
-from arms_ros2_control_msgs.action import ExecuteLinear, JointTrajectory as JointTrajectoryAction, MovecUseIK
-from arms_ros2_control_msgs.msg import CircleMessage, JointWaypoint, LinearMessage
-from arms_ros2_control_msgs.srv import ExecuteCircle, ExecutePath
+from arms_ros2_control_msgs.action import (
+    CartesianTrajectory as CartesianTrajectoryAction,
+    ExecuteLinear,
+    JointTrajectory as JointTrajectoryAction,
+    MovecUseIK,
+)
+from arms_ros2_control_msgs.msg import CartesianWaypoint, CircleMessage, JointWaypoint, LinearMessage
+from arms_ros2_control_msgs.srv import ExecuteCircle
 from ..utils.exceptions import ROS2NotConnectedError
 from ..utils.quat_pose import quat_multiply, quat_normalize, rotate_vector_by_quat
 
@@ -87,6 +92,12 @@ class MotionActionMixin:
         if self.joint_trajectory_action_client is None:
             return False
         return self.joint_trajectory_action_client.wait_for_server(timeout_sec=timeout)
+
+    def wait_for_cartesian_trajectory_action_server(self, timeout: float = 5.0) -> bool:
+        """Wait for the configured multi-point Cartesian trajectory action server."""
+        if self.cartesian_trajectory_action_client is None:
+            return False
+        return self.cartesian_trajectory_action_client.wait_for_server(timeout_sec=timeout)
 
     def _wait_for_future_done(self, future: Any, timeout: float) -> bool:
         """Wait for a rclpy future while this interface node is spun by its executor."""
@@ -650,58 +661,209 @@ class MotionActionMixin:
         dst.orientation.z = src.orientation.z
         dst.orientation.w = src.orientation.w
 
-    def send_target_path(self, left_poses: List[Pose | PoseStamped], right_poses: List[Pose | PoseStamped], frame_id: Optional[str] = None) -> None:
-        if not self.is_connected:
-            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
-        
-        if not self.config.right_end_effector_target_topic:
-            raise ROS2NotConnectedError("Target path requires dual-arm mode. Right end-effector target topic not configured.")
-        
-        if self.target_path_pub is None:
-            raise ROS2NotConnectedError("Target path publisher not initialized")
-        
+    def _build_cartesian_trajectory_goal(
+        self,
+        left_poses: List[Pose | PoseStamped],
+        right_poses: List[Pose | PoseStamped],
+        *,
+        frame_id: Optional[str] = "arm_base",
+        time_mode: bool = True,
+        trajectory_duration: Optional[float] = None,
+        blend_ratio_percent: Any = None,
+        left_time_from_start: Optional[List[float]] = None,
+        right_time_from_start: Optional[List[float]] = None,
+        max_linear_velocity: Optional[float] = None,
+        max_linear_acceleration: Optional[float] = None,
+        max_linear_jerk: Optional[float] = None,
+        max_angular_velocity: Optional[float] = None,
+        max_angular_acceleration: Optional[float] = None,
+        max_angular_jerk: Optional[float] = None,
+        ik_type: Optional[str] = None,
+    ) -> Any:
         if not left_poses and not right_poses:
             raise ValueError("At least one of left_poses or right_poses must not be empty")
 
-        self.auto_switch_fsm_for_control("arm_pose")
-        
-        path_msg = Path()
-        path_msg.header.stamp = self.robot_node.get_clock().now().to_msg()
-        
-        default_frame_id = frame_id
-        if default_frame_id is None:
-            if left_poses and isinstance(left_poses[0], PoseStamped):
-                default_frame_id = left_poses[0].header.frame_id
-            elif right_poses and isinstance(right_poses[0], PoseStamped):
-                default_frame_id = right_poses[0].header.frame_id
+        goal_msg = CartesianTrajectoryAction.Goal()
+        goal_msg.time_mode = bool(time_mode)
+        total = 0.0 if trajectory_duration is None else float(trajectory_duration)
+        if not math.isfinite(total) or total < 0.0:
+            raise ValueError("trajectory_duration must be finite and nonnegative")
+        goal_msg.trajectory_duration = total
+        if ik_type is not None:
+            goal_msg.ik_type = str(ik_type)
+
+        def _parse_stamps(stamps_in: Optional[List[float]], count: int, label: str) -> Optional[List[int]]:
+            if stamps_in is None:
+                return None
+            if len(stamps_in) != count:
+                raise ValueError(f"{label} length must match waypoints ({len(stamps_in)} != {count})")
+            stamps_ns: List[int] = []
+            prev_ns = 0
+            prev_s = 0.0
+            for val in stamps_in:
+                sec = float(val)
+                if not math.isfinite(sec) or not 0.0 <= sec < 2_147_483_648 or sec < prev_s:
+                    raise ValueError(f"{label} must be finite, nonnegative, and nondecreasing")
+                ns = round(sec * 1_000_000_000)
+                if ns < prev_ns or ns // 1_000_000_000 > 2_147_483_647:
+                    raise ValueError(f"{label} must be nondecreasing and fit ROS Duration")
+                stamps_ns.append(ns)
+                prev_ns = ns
+                prev_s = sec
+            return stamps_ns
+
+        left_stamps = _parse_stamps(left_time_from_start, len(left_poses), "left_time_from_start")
+        right_stamps = _parse_stamps(right_time_from_start, len(right_poses), "right_time_from_start")
+        has_stamps = (left_stamps is not None and any(left_stamps)) or (
+            right_stamps is not None and any(right_stamps)
+        )
+        if total > 0.0 and has_stamps:
+            raise ValueError("trajectory_duration and time_from_start are mutually exclusive")
+        if not time_mode and (total > 0.0 or has_stamps):
+            raise ValueError("Constraint mode does not accept timing fields")
+
+        def _resolve_blend_ratios(count: int, raw_blend: Any) -> List[Optional[float]]:
+            if count == 0:
+                return []
+            if raw_blend is None or np.isscalar(raw_blend):
+                vals = [raw_blend] * count
             else:
-                default_frame_id = "base_link"
-        
-        path_msg.header.frame_id = default_frame_id
-        
-        def to_pose_stamped(pose: Pose | PoseStamped, default_frame: str) -> PoseStamped:
-            pose_stamped = PoseStamped()
-            pose_stamped.header.frame_id = frame_id if frame_id is not None else (
-                pose.header.frame_id if isinstance(pose, PoseStamped) else default_frame
-            )
-            pose_stamped.header.stamp = path_msg.header.stamp
-            pose_stamped.pose = pose.pose if isinstance(pose, PoseStamped) else pose
-            return pose_stamped
-        
-        for pose in left_poses:
-            path_msg.poses.append(to_pose_stamped(pose, default_frame_id))
-        
-        for pose in right_poses:
-            path_msg.poses.append(to_pose_stamped(pose, default_frame_id))
-        
+                vals = list(raw_blend)
+                if len(vals) != count:
+                    raise ValueError(f"blend_ratio_percent length must match waypoints ({len(vals)} != {count})")
+            resolved: List[Optional[float]] = []
+            for v in vals:
+                if v is None:
+                    resolved.append(None)
+                else:
+                    fv = float(v)
+                    if not math.isfinite(fv) or not 0.0 <= fv <= 1.0:
+                        raise ValueError("blend_ratio_percent must be finite and within [0, 1]")
+                    resolved.append(fv)
+            return resolved
+
+        if isinstance(blend_ratio_percent, tuple) and len(blend_ratio_percent) == 2:
+            left_blend_raw, right_blend_raw = blend_ratio_percent
+            use_wp_blend = left_blend_raw is not None or right_blend_raw is not None
+        else:
+            use_wp_blend = blend_ratio_percent is not None
+            left_blend_raw = blend_ratio_percent if left_poses else None
+            right_blend_raw = blend_ratio_percent if right_poses else None
+
+        left_blends = _resolve_blend_ratios(len(left_poses), left_blend_raw)
+        right_blends = _resolve_blend_ratios(len(right_poses), right_blend_raw)
+        if use_wp_blend and (
+            any(v is None for v in left_blends) or any(v is None for v in right_blends)
+        ):
+            raise ValueError("blend_ratio_percent cannot contain None when explicitly specified")
+        goal_msg.use_waypoint_blend_ratio = use_wp_blend
+
+        stamp_now = (
+            self.robot_node.get_clock().now().to_msg()
+            if getattr(self, "robot_node", None) is not None
+            else None
+        )
+
+        def _build_waypoints(
+            poses: List[Pose | PoseStamped],
+            blends: List[Optional[float]],
+            stamps: Optional[List[int]],
+        ) -> List[CartesianWaypoint]:
+            result_wps: List[CartesianWaypoint] = []
+            for idx, pose in enumerate(poses):
+                ps = PoseStamped()
+                if frame_id is not None:
+                    ps.header.frame_id = frame_id
+                elif isinstance(pose, PoseStamped):
+                    ps.header.frame_id = pose.header.frame_id
+                else:
+                    ps.header.frame_id = ""
+                if stamp_now is not None:
+                    ps.header.stamp = stamp_now
+                ps.pose = pose.pose if isinstance(pose, PoseStamped) else pose
+
+                wp = CartesianWaypoint()
+                wp.pose = ps
+                if blends[idx] is not None:
+                    wp.blend_ratio_percent = blends[idx]
+                if stamps is not None:
+                    wp.time_from_start.sec, wp.time_from_start.nanosec = divmod(
+                        stamps[idx], 1_000_000_000
+                    )
+                self._set_optional_float_field(wp, "max_linear_velocity", max_linear_velocity)
+                self._set_optional_float_field(wp, "max_linear_acceleration", max_linear_acceleration)
+                self._set_optional_float_field(wp, "max_linear_jerk", max_linear_jerk)
+                self._set_optional_float_field(wp, "max_angular_velocity", max_angular_velocity)
+                self._set_optional_float_field(wp, "max_angular_acceleration", max_angular_acceleration)
+                self._set_optional_float_field(wp, "max_angular_jerk", max_angular_jerk)
+                result_wps.append(wp)
+            return result_wps
+
+        goal_msg.left_waypoints = _build_waypoints(left_poses, left_blends, left_stamps)
+        goal_msg.right_waypoints = _build_waypoints(right_poses, right_blends, right_stamps)
+        return goal_msg
+
+    def execute_cartesian_trajectory_action(
+        self,
+        left_poses: List[Pose | PoseStamped],
+        right_poses: List[Pose | PoseStamped],
+        *,
+        frame_id: Optional[str] = "arm_base",
+        time_mode: bool = True,
+        trajectory_duration: Optional[float] = None,
+        blend_ratio_percent: Any = None,
+        left_time_from_start: Optional[List[float]] = None,
+        right_time_from_start: Optional[List[float]] = None,
+        max_linear_velocity: Optional[float] = None,
+        max_linear_acceleration: Optional[float] = None,
+        max_linear_jerk: Optional[float] = None,
+        max_angular_velocity: Optional[float] = None,
+        max_angular_acceleration: Optional[float] = None,
+        max_angular_jerk: Optional[float] = None,
+        use_ik: bool = False,
+        ik_type: Optional[str] = None,
+        auto_switch_fsm: bool = True,
+        feedback_callback: Optional[Callable[[Any], None]] = None,
+        timeout: float = 60.0,
+        wait_for_server_timeout: float = 5.0,
+    ) -> Any:
+        """Execute a multi-waypoint SE(3) Cartesian trajectory with automatic corner smoothing."""
+        goal_msg = self._build_cartesian_trajectory_goal(
+            left_poses,
+            right_poses,
+            frame_id=frame_id,
+            time_mode=time_mode,
+            trajectory_duration=trajectory_duration,
+            blend_ratio_percent=blend_ratio_percent,
+            left_time_from_start=left_time_from_start,
+            right_time_from_start=right_time_from_start,
+            max_linear_velocity=max_linear_velocity,
+            max_linear_acceleration=max_linear_acceleration,
+            max_linear_jerk=max_linear_jerk,
+            max_angular_velocity=max_angular_velocity,
+            max_angular_acceleration=max_angular_acceleration,
+            max_angular_jerk=max_angular_jerk,
+            ik_type=ik_type,
+        )
+
         if left_poses and self.left_arm_handler:
             self.left_arm_handler.latest_target_pose = None
         if right_poses and self.right_arm_handler:
             self.right_arm_handler.latest_target_pose = None
-        
-        self.target_path_pub.publish(path_msg)
-        logger.info(f"Published target path with {len(left_poses)} left arm waypoints and {len(right_poses)} right arm waypoints (total: {len(path_msg.poses)})")
-        logger.debug(f"Path frame_id: {path_msg.header.frame_id}")
+
+        control_type = None
+        if auto_switch_fsm:
+            control_type = "arm_joint" if use_ik else "arm_pose"
+
+        return self._send_motion_action_goal(
+            self.cartesian_trajectory_action_client,
+            goal_msg,
+            action_label="CartesianTrajectory",
+            control_type=control_type,
+            feedback_callback=feedback_callback,
+            timeout=timeout,
+            wait_for_server_timeout=wait_for_server_timeout,
+        )
 
     def execute_path(
         self,
@@ -709,67 +871,86 @@ class MotionActionMixin:
         right_poses: List[Pose | PoseStamped],
         trajectory_duration: float = 0.0,
         frame_id: Optional[str] = "arm_base",
+        *,
+        blend_ratio_percent: Any = None,
+        time_mode: bool = True,
+        use_ik: bool = False,
+        ik_type: Optional[str] = None,
+        auto_switch_fsm: bool = True,
+        wait_for_result: bool = True,
+        feedback_callback: Optional[Callable[[Any], None]] = None,
+        timeout: float = 60.0,
+        wait_for_server_timeout: float = 5.0,
     ) -> bool:
+        """Execute a multi-waypoint Cartesian path via the CartesianTrajectory action."""
         if not self.is_connected:
             raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
-
-        if not self.config.right_end_effector_target_topic:
+        if right_poses and not self.config.right_end_effector_target_topic:
             raise ROS2NotConnectedError(
-                "ExecutePath requires dual-arm mode. Right end-effector target topic not configured."
+                "Right arm Cartesian path requires dual-arm mode. Right end-effector target topic not configured."
             )
 
-        if self.execute_path_client is None:
-            raise ROS2NotConnectedError("ExecutePath client not initialized")
+        if wait_for_result:
+            result = self.execute_cartesian_trajectory_action(
+                left_poses=left_poses,
+                right_poses=right_poses,
+                frame_id=frame_id,
+                time_mode=time_mode,
+                trajectory_duration=trajectory_duration,
+                blend_ratio_percent=blend_ratio_percent,
+                use_ik=use_ik,
+                ik_type=ik_type,
+                auto_switch_fsm=auto_switch_fsm,
+                feedback_callback=feedback_callback,
+                timeout=timeout,
+                wait_for_server_timeout=wait_for_server_timeout,
+            )
+            return bool(result is not None and getattr(result, "success", False))
 
-        if not self.execute_path_client.service_is_ready():
-            raise ROS2NotConnectedError("ExecutePath service not available")
+        client = self.cartesian_trajectory_action_client
+        if client is None:
+            raise ROS2NotConnectedError("CartesianTrajectory action client not initialized")
+        if not client.wait_for_server(timeout_sec=wait_for_server_timeout):
+            raise ROS2NotConnectedError("CartesianTrajectory action server is not available")
 
-        self.auto_switch_fsm_for_control("arm_pose")
-
-        def to_pose_stamped(pose: Pose | PoseStamped) -> PoseStamped:
-            ps = PoseStamped()
-            if frame_id is not None:
-                ps.header.frame_id = frame_id
-            elif isinstance(pose, PoseStamped):
-                ps.header.frame_id = pose.header.frame_id
-            else:
-                ps.header.frame_id = ""
-            ps.header.stamp = self.robot_node.get_clock().now().to_msg()
-            ps.pose = pose.pose if isinstance(pose, PoseStamped) else pose
-            return ps
-
-        request = ExecutePath.Request()
-        request.left_arm_path.poses = [to_pose_stamped(p) for p in left_poses]
-        request.right_arm_path.poses = [to_pose_stamped(p) for p in right_poses]
-        request.trajectory_duration = trajectory_duration
-
+        goal_msg = self._build_cartesian_trajectory_goal(
+            left_poses,
+            right_poses,
+            frame_id=frame_id,
+            time_mode=time_mode,
+            trajectory_duration=trajectory_duration,
+            blend_ratio_percent=blend_ratio_percent,
+            ik_type=ik_type,
+        )
+        if auto_switch_fsm:
+            self.auto_switch_fsm_for_control("arm_joint" if use_ik else "arm_pose")
         if left_poses and self.left_arm_handler:
             self.left_arm_handler.latest_target_pose = None
         if right_poses and self.right_arm_handler:
             self.right_arm_handler.latest_target_pose = None
 
-        future = self.execute_path_client.call_async(request)
-
-        event = threading.Event()
-        future.add_done_callback(lambda _: event.set())
-        if not event.wait(timeout=5.0):
-            raise ROS2NotConnectedError("ExecutePath service call timed out")
-
-        if future.result() is None:
-            raise ROS2NotConnectedError("ExecutePath service call failed")
-
-        response = future.result()
-        logger.info(
-            f"ExecutePath: success={response.success}, "
-            f"duration={response.estimated_duration:.2f}s, msg={response.message}"
-        )
-        return response.success
+        send_future = client.send_goal_async(goal_msg)
+        if not self._wait_for_future_done(send_future, wait_for_server_timeout):
+            logger.error("CartesianTrajectory action goal send timed out")
+            return False
+        goal_handle = send_future.result()
+        return bool(goal_handle is not None and goal_handle.accepted)
 
     def execute_left_path(
         self,
         left_poses: List[Pose | PoseStamped],
         trajectory_duration: float = 0.0,
         frame_id: Optional[str] = "arm_base",
+        *,
+        blend_ratio_percent: Any = None,
+        time_mode: bool = True,
+        use_ik: bool = False,
+        ik_type: Optional[str] = None,
+        auto_switch_fsm: bool = True,
+        wait_for_result: bool = True,
+        feedback_callback: Optional[Callable[[Any], None]] = None,
+        timeout: float = 60.0,
+        wait_for_server_timeout: float = 5.0,
     ) -> bool:
         """Execute a left-arm Cartesian path while the right arm keeps its current reference."""
         return self.execute_path(
@@ -777,6 +958,15 @@ class MotionActionMixin:
             right_poses=[],
             trajectory_duration=trajectory_duration,
             frame_id=frame_id,
+            blend_ratio_percent=blend_ratio_percent,
+            time_mode=time_mode,
+            use_ik=use_ik,
+            ik_type=ik_type,
+            auto_switch_fsm=auto_switch_fsm,
+            wait_for_result=wait_for_result,
+            feedback_callback=feedback_callback,
+            timeout=timeout,
+            wait_for_server_timeout=wait_for_server_timeout,
         )
 
     def execute_right_path(
@@ -784,6 +974,16 @@ class MotionActionMixin:
         right_poses: List[Pose | PoseStamped],
         trajectory_duration: float = 0.0,
         frame_id: Optional[str] = "arm_base",
+        *,
+        blend_ratio_percent: Any = None,
+        time_mode: bool = True,
+        use_ik: bool = False,
+        ik_type: Optional[str] = None,
+        auto_switch_fsm: bool = True,
+        wait_for_result: bool = True,
+        feedback_callback: Optional[Callable[[Any], None]] = None,
+        timeout: float = 60.0,
+        wait_for_server_timeout: float = 5.0,
     ) -> bool:
         """Execute a right-arm Cartesian path while the left arm keeps its current reference."""
         return self.execute_path(
@@ -791,6 +991,15 @@ class MotionActionMixin:
             right_poses=right_poses,
             trajectory_duration=trajectory_duration,
             frame_id=frame_id,
+            blend_ratio_percent=blend_ratio_percent,
+            time_mode=time_mode,
+            use_ik=use_ik,
+            ik_type=ik_type,
+            auto_switch_fsm=auto_switch_fsm,
+            wait_for_result=wait_for_result,
+            feedback_callback=feedback_callback,
+            timeout=timeout,
+            wait_for_server_timeout=wait_for_server_timeout,
         )
 
     def _resolve_circle_arm(self, arm: str) -> Tuple[str, Any, Any, str]:
