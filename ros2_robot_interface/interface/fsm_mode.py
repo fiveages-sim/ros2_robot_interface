@@ -1,12 +1,9 @@
-"""FSM transitions, WBC mode commands, force, and tactile reads."""
+"""FSM transitions, WBC mode commands, and tactile reads."""
 
 import logging
-import math
-import threading
 import time
-from typing import Callable, Dict, Optional, Sequence
+from typing import Callable, Dict, Optional
 from std_msgs.msg import Int32, String, UInt8MultiArray
-from std_srvs.srv import Trigger
 from ..constants import FSM_COMPLIANCE, FSM_HOLD, FSM_HOME, FSM_MOVEJ, FSM_OCS2
 from ..utils.exceptions import ROS2InterfaceError, ROS2NotConnectedError
 from ..handler import HandTactileHandler
@@ -15,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 class FsmModeMixin:
-    """FSM transitions, WBC mode commands, force, and tactile reads."""
+    """FSM transitions, WBC mode commands, and tactile reads."""
 
     def send_fsm_command(self, command: int) -> None:
         if not self.is_connected:
@@ -47,64 +44,6 @@ class FsmModeMixin:
 
         _publish_and_wait(command)
 
-    def _get_cached_wrench(
-        self,
-        side: str,
-        *,
-        topic: str | None,
-        cache: dict | None,
-        kind: str,
-    ) -> dict:
-        if not self.is_connected:
-            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
-        side_key = side.lower()
-        if side_key not in ("left", "right"):
-            raise ValueError(f"side must be 'left' or 'right', got: {side!r}")
-        if not topic:
-            raise ROS2InterfaceError(
-                f"No FT {kind} wrench topic configured for side={side_key!r}"
-            )
-        if cache is None:
-            raise ROS2InterfaceError(
-                f"No {kind} wrench message received yet on {topic} (side={side_key})"
-            )
-        return {
-            "force": list(cache["force"]),
-            "torque": list(cache["torque"]),
-            "frame_id": cache["frame_id"],
-            "stamp": cache["stamp"],
-        }
-
-    def get_original_wrench(self, side: str) -> dict:
-        """Latest raw FT wrench (/…/wrench)."""
-        side_key = side.lower()
-        if side_key not in ("left", "right"):
-            raise ValueError(f"side must be 'left' or 'right', got: {side!r}")
-        topic = (
-            self.config.left_ft_wrench_topic
-            if side_key == "left"
-            else self.config.right_ft_wrench_topic
-        )
-        cache = self._latest_wrench_left if side_key == "left" else self._latest_wrench_right
-        return self._get_cached_wrench(side, topic=topic, cache=cache, kind="original")
-
-    def get_filtered_wrench(self, side: str) -> dict:
-        """Latest filtered FT wrench (/…/wrench_filtered; COMPLIANCE only)."""
-        side_key = side.lower()
-        if side_key not in ("left", "right"):
-            raise ValueError(f"side must be 'left' or 'right', got: {side!r}")
-        topic = (
-            self.config.left_ft_wrench_filtered_topic
-            if side_key == "left"
-            else self.config.right_ft_wrench_filtered_topic
-        )
-        cache = (
-            self._latest_wrench_filtered_left
-            if side_key == "left"
-            else self._latest_wrench_filtered_right
-        )
-        return self._get_cached_wrench(side, topic=topic, cache=cache, kind="filtered")
-
     def _get_hand_tactile_handler(self, side: str) -> HandTactileHandler:
         """Resolve the tactile handler for one side, with unified guards."""
         if not self.is_connected:
@@ -129,81 +68,6 @@ class FsmModeMixin:
         self, side: str, finger: str
     ) -> "UInt8MultiArray | Dict[str, UInt8MultiArray]":
         return self._get_hand_tactile_handler(side).get(finger)
-
-    def enter_compliance(self) -> None:
-        """Enter COMPLIANCE FSM (auto HOLD transit via send_fsm_command)."""
-        if not self.is_connected:
-            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
-        self.send_fsm_command(FSM_COMPLIANCE)
-
-    def set_compliance_force(
-        self,
-        task_selection: Sequence[float],
-        force_setpoint: Sequence[float],
-        force_xmax_lin: float | None = None,
-        force_xmax_ang: float | None = None,
-    ) -> None:
-        if not self.is_connected:
-            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
-        sel = [float(x) for x in task_selection]
-        fdes = [float(x) for x in force_setpoint]
-        if len(sel) != 6 or len(fdes) != 6:
-            raise ValueError(
-                "task_selection and force_setpoint must each have length 6 "
-                f"[Fx,Fy,Fz,Mx,My,Mz] (got {len(sel)}, {len(fdes)})"
-            )
-
-        params: dict[str, object] = {
-            "compliance_task_selection": sel,
-            "compliance_force_setpoint": fdes,
-        }
-
-        if force_xmax_lin is not None:
-            lin = float(force_xmax_lin)
-            if not math.isfinite(lin) or lin < 0.0:
-                raise ValueError(
-                    f"force_xmax_lin must be a finite float >= 0 (meters), got {force_xmax_lin!r}"
-                )
-            params["compliance_hybrid_force_xmax_lin"] = lin
-
-        if force_xmax_ang is not None:
-            ang = float(force_xmax_ang)
-            if not math.isfinite(ang) or ang < 0.0:
-                raise ValueError(
-                    f"force_xmax_ang must be a finite float >= 0 (radians), got {force_xmax_ang!r}"
-                )
-            params["compliance_hybrid_force_xmax_ang"] = ang
-
-        ctrl = self.arm_controller
-        if not ctrl:
-            raise ROS2InterfaceError("Cannot resolve arm_controller node for set_parameters")
-        ok = self.set_node_parameters(ctrl, params)
-        if not ok:
-            raise ROS2InterfaceError(f"Failed to set compliance force parameters on {ctrl}")
-
-    def call_compliance_zero_wrench(self, timeout_sec: float = 5.0) -> None:
-        """Request FT zero calibration (Trigger). Does not wait for zero_cal_done."""
-        if not self.is_connected:
-            raise ROS2NotConnectedError("ROS2RobotInterface is not connected")
-        client = self.compliance_zero_wrench_client
-        if client is None:
-            raise ROS2InterfaceError("compliance_zero_wrench client not initialized")
-        if not client.wait_for_service(timeout_sec=2.0):
-            raise ROS2InterfaceError(
-                "/compliance_zero_wrench not available; enter COMPLIANCE first"
-            )
-        future = client.call_async(Trigger.Request())
-        event = threading.Event()
-        future.add_done_callback(lambda _: event.set())
-        if not event.wait(timeout=timeout_sec):
-            raise ROS2InterfaceError("compliance_zero_wrench service call timed out")
-        response = future.result()
-        if response is None:
-            raise ROS2InterfaceError("compliance_zero_wrench service call failed")
-        if not response.success:
-            raise ROS2InterfaceError(
-                f"compliance_zero_wrench rejected: {response.message}"
-            )
 
     def send_mode_command(self, command: str) -> None:
         if not self.is_connected:
