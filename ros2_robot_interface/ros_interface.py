@@ -319,8 +319,9 @@ class ROS2RobotInterface(
     
     def list_node_parameters(self, full_node_name: str) -> List[Dict[str, Any]]:
         """查询指定节点的可动态配置参数。详见 utils.discovery.list_node_parameters() 的文档。"""
+        qualified = self._qualify_controller_node(full_node_name) or full_node_name
         return _list_node_parameters(
-            full_node_name=full_node_name,
+            full_node_name=qualified,
             node=self._graph_node(),
         )
     
@@ -330,15 +331,16 @@ class ROS2RobotInterface(
         parameters: Dict[str, Any]
     ) -> bool:
         """设置指定节点的参数值。详见 utils.discovery.set_node_parameters() 的文档。"""
+        qualified = self._qualify_controller_node(full_node_name) or full_node_name
         ok = _set_node_parameters(
-            full_node_name=full_node_name,
+            full_node_name=qualified,
             parameters=parameters,
             node=self._graph_node(),
             namespace="",
         )
         if ok and "waist_lifting_enabled" in parameters:
             self._waist_lifting_enabled = bool(parameters["waist_lifting_enabled"])
-            self._waist_lifting_node = full_node_name
+            self._waist_lifting_node = qualified
         return ok
     
     def _fsm_state_callback(self, msg: Int32) -> None:
